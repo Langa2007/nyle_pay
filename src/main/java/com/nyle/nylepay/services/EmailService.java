@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.*;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
@@ -31,6 +32,7 @@ public class EmailService {
     private final RestTemplate restTemplate = new RestTemplate();
 
     // WELCOME EMAIL
+    @Async
     public void sendWelcomeEmail(User user) {
         String subject = "Welcome to NylePay! 🎉";
         String html = """
@@ -61,6 +63,7 @@ public class EmailService {
     }
 
     // TRANSACTION NOTIFICATION
+    @Async
     public void sendTransactionNotification(User user, Transaction transaction) {
         String statusColor = "COMPLETED".equals(transaction.getStatus()) ? "#22c55e" : 
                              "FAILED".equals(transaction.getStatus()) ? "#ef4444" : "#eab308";
@@ -101,6 +104,7 @@ public class EmailService {
     }
 
     // PASSWORD RESET
+    @Async
     public void sendPasswordResetEmail(User user, String resetToken) {
         String resetUrl = businessWebUrl + "/reset-password?token=" + resetToken;
         String subject = "NylePay — Reset Your Password";
@@ -130,6 +134,7 @@ public class EmailService {
         send(user.getEmail(), subject, html);
     }
 
+    @Async
     public void sendBusinessAccessVerificationEmail(User user, String verificationCode) {
         String subject = "Your NylePay Business verification code";
         String html = """
@@ -157,6 +162,7 @@ public class EmailService {
     }
 
     // GENERIC EMAIL (used by OtpService and others)
+    @Async
     public void sendGenericEmail(String to, String subject, String textBody) {
         String html = """
             <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:600px;margin:0 auto;background:#0f172a;border-radius:16px;overflow:hidden">

@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 @RestController
@@ -24,6 +25,28 @@ public class BusinessController {
     public BusinessController(MerchantService merchantService, UserRepository userRepository) {
         this.merchantService = merchantService;
         this.userRepository = userRepository;
+    }
+
+    @GetMapping("/me")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> me(Authentication auth) {
+        try {
+            User user = resolveUser(auth);
+            Map<String, Object> workspace = merchantService.getOrCreateSandboxWorkspace(user.getId(), user.getEmail());
+
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("userId", user.getId());
+            result.put("email", user.getEmail());
+            result.put("fullName", user.getFullName());
+            result.put("accountNumber", user.getAccountNumber() != null ? user.getAccountNumber() : "");
+            result.put("emailVerified", user.isEmailVerified());
+            result.put("businessId", workspace.get("businessId"));
+            result.put("businessName", "Sandbox Workspace");
+            result.put("apiKeys", workspace);
+
+            return ResponseEntity.ok(ApiResponse.success("Business session ready", result));
+        } catch (Exception e) {
+            return ResponseEntity.status(401).body(ApiResponse.error(e.getMessage()));
+        }
     }
 
     @GetMapping("/sandbox-keys")

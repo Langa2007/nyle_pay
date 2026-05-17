@@ -8,25 +8,74 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const stored = localStorage.getItem('npy_business_session');
-    if (stored) {
-      try { setUser(JSON.parse(stored)); } catch { /* corrupt */ }
-    }
-    setLoading(false);
+    let cancelled = false;
+
+    const clearSession = () => {
+      localStorage.removeItem('npy_business_session');
+      if (!cancelled) setUser(null);
+    };
+
+    const validateStoredSession = async () => {
+      const stored = localStorage.getItem('npy_business_session');
+      if (!stored) {
+        if (!cancelled) setLoading(false);
+        return;
+      }
+
+      let session;
+      try {
+        session = JSON.parse(stored);
+      } catch {
+        clearSession();
+        if (!cancelled) setLoading(false);
+        return;
+      }
+
+      if (!session?.token) {
+        clearSession();
+        if (!cancelled) setLoading(false);
+        return;
+      }
+
+      try {
+        const res = await fetch(`${API}/api/business/me`, {
+          headers: { Authorization: `Bearer ${session.token}` },
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json.message || 'Session expired');
+        }
+        const validated = normalizeSession({ ...json.data, token: session.token });
+        localStorage.setItem('npy_business_session', JSON.stringify(validated));
+        if (!cancelled) setUser(validated);
+      } catch {
+        clearSession();
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    validateStoredSession();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
+  const normalizeSession = (data) => ({
+    token: data.token,
+    userId: data.userId,
+    email: data.email,
+    fullName: data.fullName,
+    accountNumber: data.accountNumber,
+    emailVerified: data.emailVerified,
+    businessId: data.businessId || null,
+    businessName: data.businessName || null,
+    apiKeys: data.apiKeys || null,
+  });
+
   const storeSession = (data) => {
-    const session = {
-      token: data.token,
-      userId: data.userId,
-      email: data.email,
-      fullName: data.fullName,
-      accountNumber: data.accountNumber,
-      emailVerified: data.emailVerified,
-      businessId: null,
-      businessName: null,
-      apiKeys: null,
-    };
+    const session = normalizeSession(data);
     localStorage.setItem('npy_business_session', JSON.stringify(session));
     setUser(session);
     return session;
