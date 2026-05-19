@@ -34,8 +34,10 @@ public class MerchantAuthFilter extends OncePerRequestFilter {
 
         String path = request.getRequestURI();
 
-        // Intercept headless merchant API and route-engine calls.
-        if (!path.startsWith("/api/v1/merchant") && !path.startsWith("/api/routes")) {
+        boolean merchantApi = path.startsWith("/api/v1/merchant");
+        boolean routeApi = path.startsWith("/api/routes");
+
+        if (!merchantApi && !routeApi) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -43,6 +45,10 @@ public class MerchantAuthFilter extends OncePerRequestFilter {
         String authHeader = request.getHeader("Authorization");
         if (authHeader == null
                 || !(authHeader.startsWith("Bearer npy_sec_") || authHeader.startsWith("Bearer npy_test_sk_"))) {
+            if (routeApi) {
+                filterChain.doFilter(request, response);
+                return;
+            }
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             response.getWriter().write("{\"error\": \"Missing or invalid Authorization header. Expected Bearer npy_sec_... or Bearer npy_test_sk_...\"}");
             return;

@@ -3,6 +3,7 @@ package com.nyle.nylepay.controllers;
 import com.nyle.nylepay.models.CheckoutSession;
 import com.nyle.nylepay.models.Merchant;
 import com.nyle.nylepay.models.Refund;
+import com.nyle.nylepay.services.AuthenticatedUserResolver;
 import com.nyle.nylepay.services.merchant.MerchantService;
 import com.nyle.nylepay.services.merchant.RefundService;
 import org.springframework.http.ResponseEntity;
@@ -26,10 +27,13 @@ public class MerchantController {
 
     private final MerchantService merchantService;
     private final RefundService   refundService;
+    private final AuthenticatedUserResolver authenticatedUserResolver;
 
-    public MerchantController(MerchantService merchantService, RefundService refundService) {
+    public MerchantController(MerchantService merchantService, RefundService refundService,
+                              AuthenticatedUserResolver authenticatedUserResolver) {
         this.merchantService = merchantService;
         this.refundService   = refundService;
+        this.authenticatedUserResolver = authenticatedUserResolver;
     }
 
     /**
@@ -240,12 +244,6 @@ public class MerchantController {
 
 
     private Long resolveUserId(Authentication auth) {
-        // JWT subject should be userId in production; using email-based lookup as fallback
-        if (auth == null) throw new RuntimeException("Not authenticated");
-        try {
-            return Long.parseLong(auth.getName());
-        } catch (NumberFormatException e) {
-            throw new RuntimeException("Cannot resolve userId from JWT subject: " + auth.getName());
-        }
+        return authenticatedUserResolver.resolveUserId(auth);
     }
 }

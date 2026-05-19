@@ -734,6 +734,54 @@ public class TransactionService {
         return transactionRepository.findById(id);
     }
 
+    public Map<String, Object> getRouteStatus(Long userId, String routeId) {
+        Transaction transaction = findRouteTransaction(routeId)
+                .orElseThrow(() -> new RuntimeException("Route or transaction not found"));
+
+        if (!transaction.getUserId().equals(userId)) {
+            throw new RuntimeException("Route does not belong to the authenticated user");
+        }
+
+        Map<String, Object> metadata = readMetadata(transaction);
+        Map<String, Object> route = new LinkedHashMap<>();
+        route.put("routeId", transaction.getTransactionCode() != null
+                ? transaction.getTransactionCode()
+                : String.valueOf(transaction.getId()));
+        route.put("transactionId", transaction.getId());
+        route.put("transactionCode", transaction.getTransactionCode());
+        route.put("status", transaction.getStatus());
+        route.put("type", transaction.getType());
+        route.put("provider", transaction.getProvider());
+        route.put("amount", transaction.getAmount());
+        route.put("currency", transaction.getCurrency());
+        route.put("externalId", transaction.getExternalId());
+        route.put("createdAt", transaction.getTimestamp() != null ? transaction.getTimestamp().toString() : "");
+        route.put("route", metadata.getOrDefault("route", transaction.getProvider()));
+        route.put("purpose", metadata.getOrDefault("purpose", ""));
+        route.put("metadata", metadata);
+        return route;
+    }
+
+    private Optional<Transaction> findRouteTransaction(String routeId) {
+        if (routeId == null || routeId.isBlank()) {
+            return Optional.empty();
+        }
+
+        String value = routeId.trim();
+        if (value.matches("\\d+")) {
+            Optional<Transaction> byId = transactionRepository.findById(Long.valueOf(value));
+            if (byId.isPresent()) {
+                return byId;
+            }
+        }
+
+        Optional<Transaction> byCode = transactionRepository.findByTransactionCode(value);
+        if (byCode.isPresent()) {
+            return byCode;
+        }
+        return transactionRepository.findByExternalId(value);
+    }
+
     public List<Transaction> getUserTransactions(Long userId, int page, int size) {
         Pageable pageable = PageRequest.of(page, size, Sort.by("timestamp").descending());
         Page<Transaction> transactionPage = transactionRepository.findByUserId(userId, pageable);

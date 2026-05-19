@@ -25,6 +25,8 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
     // Find transaction by external ID
     Optional<Transaction> findByExternalId(String externalId);
 
+    Optional<Transaction> findByTransactionCode(String transactionCode);
+
     // Find transactions by provider and status
     List<Transaction> findByProviderAndStatus(String provider, String status);
 

@@ -1,5 +1,6 @@
 package com.nyle.nylepay.controllers;
 
+import com.nyle.nylepay.services.AuthenticatedUserResolver;
 import com.nyle.nylepay.services.kyc.KycService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -23,9 +24,11 @@ import java.util.Map;
 public class KycController {
 
     private final KycService kycService;
+    private final AuthenticatedUserResolver authenticatedUserResolver;
 
-    public KycController(KycService kycService) {
+    public KycController(KycService kycService, AuthenticatedUserResolver authenticatedUserResolver) {
         this.kycService = kycService;
+        this.authenticatedUserResolver = authenticatedUserResolver;
     }
 
     /**
@@ -99,11 +102,6 @@ public class KycController {
 
 
     private Long resolveUserId(Authentication auth) {
-        if (auth == null) throw new RuntimeException("Not authenticated");
-        try {
-            return Long.parseLong(auth.getName());
-        } catch (NumberFormatException e) {
-            throw new RuntimeException("Cannot resolve userId from JWT: " + auth.getName());
-        }
+        return authenticatedUserResolver.resolveUserId(auth);
     }
 }

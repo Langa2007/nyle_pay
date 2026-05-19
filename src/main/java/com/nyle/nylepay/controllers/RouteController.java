@@ -5,6 +5,7 @@ import com.nyle.nylepay.dto.RouteRequest;
 import com.nyle.nylepay.models.Merchant;
 import com.nyle.nylepay.models.User;
 import com.nyle.nylepay.repositories.UserRepository;
+import com.nyle.nylepay.services.TransactionService;
 import com.nyle.nylepay.services.routing.RouteExecutionService;
 import com.nyle.nylepay.services.routing.RouteQuoteService;
 import jakarta.validation.Valid;
@@ -20,13 +21,16 @@ public class RouteController {
 
     private final RouteQuoteService routeQuoteService;
     private final RouteExecutionService routeExecutionService;
+    private final TransactionService transactionService;
     private final UserRepository userRepository;
 
     public RouteController(RouteQuoteService routeQuoteService,
             RouteExecutionService routeExecutionService,
+            TransactionService transactionService,
             UserRepository userRepository) {
         this.routeQuoteService = routeQuoteService;
         this.routeExecutionService = routeExecutionService;
+        this.transactionService = transactionService;
         this.userRepository = userRepository;
     }
 
@@ -63,6 +67,20 @@ public class RouteController {
                 "exampleRoutes", java.util.List.of("MPESA_TO_PESALINK", "AIRTEL_MONEY_TO_NYLEPAY_WALLET", "NYLEPAY_WALLET_TO_AIRTEL_MONEY", "USDT_TO_AIRTEL_MONEY", "PAYPAL_TO_NYLEPAY_WALLET"),
                 "accountNumberFormat", "NPYXXXXXXXX",
                 "message", "NylePay routes money by intent: where it is, where it should go, and the rail policy in between.")));
+    }
+
+    @GetMapping("/{routeId}")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> status(
+            @PathVariable String routeId,
+            Authentication authentication) {
+        try {
+            Long userId = resolveUserId(authentication);
+            return ResponseEntity.ok(ApiResponse.success(
+                    "Route status retrieved",
+                    transactionService.getRouteStatus(userId, routeId)));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
     }
 
     private Long resolveUserId(Authentication authentication) {

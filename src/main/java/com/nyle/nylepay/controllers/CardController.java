@@ -3,6 +3,7 @@ package com.nyle.nylepay.controllers;
 import com.nyle.nylepay.services.card.CardPaymentService;
 import com.nyle.nylepay.services.card.PaystackCardService;
 import com.nyle.nylepay.services.card.StripeCardService;
+import com.nyle.nylepay.services.AuthenticatedUserResolver;
 import com.nyle.nylepay.services.kyc.AmlScreeningService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -39,16 +40,19 @@ public class CardController {
     private final PaystackCardService paystackCardService;
     private final StripeCardService   stripeCardService;
     private final AmlScreeningService amlScreeningService;
+    private final AuthenticatedUserResolver authenticatedUserResolver;
     private final ObjectMapper        objectMapper = new ObjectMapper();
 
     public CardController(CardPaymentService cardPaymentService,
                           PaystackCardService paystackCardService,
                           StripeCardService stripeCardService,
-                          AmlScreeningService amlScreeningService) {
+                          AmlScreeningService amlScreeningService,
+                          AuthenticatedUserResolver authenticatedUserResolver) {
         this.cardPaymentService  = cardPaymentService;
         this.paystackCardService = paystackCardService;
         this.stripeCardService   = stripeCardService;
         this.amlScreeningService = amlScreeningService;
+        this.authenticatedUserResolver = authenticatedUserResolver;
     }
 
     // Paystack — initiate card top-up
@@ -65,7 +69,7 @@ public class CardController {
             @RequestBody Map<String, Object> body,
             Authentication auth) {
 
-        Long userId   = getUserId(auth);
+        Long userId   = authenticatedUserResolver.resolveUserId(auth);
         BigDecimal amount = new BigDecimal(body.get("amount").toString());
         String currency   = (String) body.getOrDefault("currency", "KES");
         String callbackUrl = (String) body.getOrDefault("callbackUrl", "");
@@ -96,7 +100,7 @@ public class CardController {
             @RequestBody Map<String, Object> body,
             Authentication auth) {
 
-        Long userId = getUserId(auth);
+        Long userId = authenticatedUserResolver.resolveUserId(auth);
         BigDecimal amount = new BigDecimal(body.get("amount").toString());
         String currency   = (String) body.getOrDefault("currency", "usd");
 

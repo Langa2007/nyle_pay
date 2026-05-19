@@ -4,7 +4,6 @@ import com.nyle.nylepay.dto.ApiResponse;
 import com.nyle.nylepay.exceptions.NylePayException;
 import com.nyle.nylepay.models.Merchant;
 import com.nyle.nylepay.services.MpesaService;
-import com.nyle.nylepay.services.merchant.SettlementService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -25,12 +24,10 @@ public class MerchantApiController {
     private static final BigDecimal SANDBOX_MAX_AMOUNT = new BigDecimal("100000");
 
     private final MpesaService mpesaService;
-    private final SettlementService settlementService;
     private final com.nyle.nylepay.repositories.MerchantRepository merchantRepository;
 
-    public MerchantApiController(MpesaService mpesaService, SettlementService settlementService, com.nyle.nylepay.repositories.MerchantRepository merchantRepository) {
+    public MerchantApiController(MpesaService mpesaService, com.nyle.nylepay.repositories.MerchantRepository merchantRepository) {
         this.mpesaService = mpesaService;
-        this.settlementService = settlementService;
         this.merchantRepository = merchantRepository;
     }
 
@@ -145,9 +142,6 @@ public class MerchantApiController {
             if ("MPESA".equalsIgnoreCase(destinationType)) {
                 if (destinationId == null) throw new NylePayException("destinationId required for MPESA transfer.");
                 
-                // Directly use SettlementService logic to send money
-                settlementService.settle(merchant, amount); // Wait, settle() uses merchant.getSettlementPhone()
-                // Let's use mpesaService directly for custom destination
                 int mpesaAmount = amount.setScale(0, RoundingMode.FLOOR).intValue();
                 mpesaService.initiateB2C(destinationId, new BigDecimal(mpesaAmount), "NylePay API Transfer");
                 
@@ -159,7 +153,7 @@ public class MerchantApiController {
             }
             
             return ResponseEntity.ok(ApiResponse.success("Transfer initiated successfully.", Map.of(
-                    "status", "COMPLETED",
+                    "status", "PROCESSING",
                     "amount", amount,
                     "destination", destinationId
             )));
