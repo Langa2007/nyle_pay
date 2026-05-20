@@ -118,9 +118,9 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   bool _emailVerified = false;
   bool _biometrics = true;
 
-  final _nameController = TextEditingController(text: 'Amina Wanjiru');
-  final _phoneController = TextEditingController(text: '+254712345678');
-  final _emailController = TextEditingController(text: 'amina@nylepay.co.ke');
+  final _nameController = TextEditingController();
+  final _phoneController = TextEditingController();
+  final _emailController = TextEditingController();
   final _phoneCodeController = TextEditingController();
   final _emailCodeController = TextEditingController();
   final _pinController = TextEditingController();
@@ -1587,7 +1587,7 @@ class NyleTextField extends StatelessWidget {
       maxLength: maxLength,
       decoration: InputDecoration(
         counterText: '',
-        labelText: label,
+        hintText: label,
         prefixIcon: Icon(icon),
         filled: true,
         fillColor: NyleColors.field,
