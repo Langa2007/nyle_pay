@@ -1,9 +1,10 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 
 import 'package:device_preview/device_preview.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 part 'app/nylepay_app.dart';
 part 'screens/onboarding_flow.dart';
@@ -14,6 +15,7 @@ part 'screens/mini_app_screen.dart';
 part 'widgets/app_sidebar.dart';
 part 'widgets/common_widgets.dart';
 part 'services/nyle_api_client.dart';
+part 'services/session_store.dart';
 part 'models/app_models.dart';
 part 'data/sample_data.dart';
 part 'theme/nyle_colors.dart';

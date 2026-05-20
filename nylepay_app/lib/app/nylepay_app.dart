@@ -1,4 +1,4 @@
-﻿part of '../main.dart';
+part of '../main.dart';
 
 class NylePayApp extends StatelessWidget {
   const NylePayApp({super.key});
@@ -47,11 +47,35 @@ class NylePayShell extends StatefulWidget {
 }
 
 class _NylePayShellState extends State<NylePayShell> {
+  final _sessionStore = SessionStore();
   AppStage _stage = AppStage.onboarding;
   int _tab = 0;
   String _pin = '';
   bool _biometricsEnabled = true;
   UserProfile _profile = UserProfile.sample();
+  bool _loadingSession = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _restoreSession();
+  }
+
+  Future<void> _restoreSession() async {
+    final session = await _sessionStore.load();
+    if (!mounted) return;
+    setState(() {
+      if (session != null) {
+        _profile = session.profile;
+        _pin = session.pin;
+        _biometricsEnabled = session.biometricsEnabled;
+        _stage = AppStage.passcode;
+      } else {
+        _stage = AppStage.onboarding;
+      }
+      _loadingSession = false;
+    });
+  }
 
   void _completeOnboarding(UserProfile profile, String pin, bool biometrics) {
     setState(() {
@@ -60,6 +84,11 @@ class _NylePayShellState extends State<NylePayShell> {
       _biometricsEnabled = biometrics;
       _stage = AppStage.app;
     });
+    _sessionStore.save(
+      profile: profile,
+      pin: pin,
+      biometricsEnabled: biometrics,
+    );
   }
 
   void _lock() {
@@ -68,10 +97,15 @@ class _NylePayShellState extends State<NylePayShell> {
 
   void _unlock() {
     setState(() => _stage = AppStage.app);
+    _sessionStore.touch();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_loadingSession) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
     return switch (_stage) {
       AppStage.onboarding => OnboardingFlow(onComplete: _completeOnboarding),
       AppStage.passcode => PasscodeScreen(

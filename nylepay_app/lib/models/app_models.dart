@@ -1,4 +1,4 @@
-﻿part of '../main.dart';
+part of '../main.dart';
 
 class UserProfile {
   const UserProfile({
@@ -23,6 +23,19 @@ class UserProfile {
     );
   }
 
+  factory UserProfile.fromJson(Map<String, dynamic> json) {
+    return UserProfile(
+      name: (json['name'] ?? 'NylePay User').toString(),
+      email: (json['email'] ?? '').toString(),
+      phone: (json['phone'] ?? '').toString(),
+      accountNumber: (json['accountNumber'] ?? '').toString(),
+      kycLevel: (json['kycLevel'] ?? 'Email confirmed').toString(),
+      biometricsEnabled: json['biometricsEnabled'] != false,
+      token: (json['token'] ?? '').toString(),
+      userId: json['userId'] is int ? json['userId'] as int : null,
+    );
+  }
+
   final String name;
   final String email;
   final String phone;
@@ -31,6 +44,19 @@ class UserProfile {
   final bool biometricsEnabled;
   final String token;
   final int? userId;
+
+  Map<String, dynamic> toJson() {
+    return {
+      'name': name,
+      'email': email,
+      'phone': phone,
+      'accountNumber': accountNumber,
+      'kycLevel': kycLevel,
+      'biometricsEnabled': biometricsEnabled,
+      'token': token,
+      'userId': userId,
+    };
+  }
 
   String get firstName => name.split(' ').first;
   String get initials {
