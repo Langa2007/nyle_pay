@@ -323,7 +323,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                   ),
                   child: Text(
                     _loginMode
-                        ? 'Login to dashboard'
+                        ? 'Login to home'
                         : _step == 2
                         ? 'Complete registration'
                         : 'Continue',
@@ -343,7 +343,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   }
 
   String get _stepTitle {
-    if (_loginMode) return 'Login to your dashboard.';
+    if (_loginMode) return 'Login to your account.';
     return switch (_step) {
       0 => 'Create your NylePay access.',
       1 => 'Verify phone and email.',
@@ -353,15 +353,15 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
 
   String get _stepCopy {
     if (_loginMode) {
-      return 'Use your phone or email with a 4 digit passcode. For now, any 4 digits lets you preview the app.';
+      return 'Use your phone or email with a 4 digit PIN. For now, any 4 digits lets you preview the app.';
     }
     return switch (_step) {
       0 =>
-        'This app is for users moving money across M-Pesa, Airtel Money, banks, wallet, Paybill, Till, Pochi, and supported digital asset rails.',
+        'This app is for users moving money between M-Pesa, Airtel Money, banks, wallet, Paybill, Till, Pochi, and supported crypto balances.',
       1 =>
-        'Phone and email verification unlock your wallet identity before money movement begins.',
+        'Phone and email verification unlock your account before money movement begins.',
       _ =>
-        'Your PIN becomes the daily login passcode. Fingerprint login can be enabled on supported devices.',
+        'Your PIN becomes the daily login code. Fingerprint login can be enabled on supported devices.',
     };
   }
 }
@@ -550,7 +550,7 @@ class _LoginStep extends StatelessWidget {
                 style: TextStyle(fontWeight: FontWeight.w800),
               ),
               subtitle: const Text(
-                'Native biometric login will be wired later.',
+                'Fingerprint login will be connected later.',
               ),
             ),
           ),
@@ -755,7 +755,7 @@ class _PasscodeScreenState extends State<PasscodeScreen> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Use your 4 digit NylePay passcode to continue.',
+                'Use your 4 digit NylePay PIN to continue.',
                 style: TextStyle(color: NyleColors.slate),
               ),
               const SizedBox(height: 28),
@@ -852,7 +852,7 @@ class HomeScreen extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         const Text(
-          'Move money across Kenyan rails with one wallet identity.',
+          'Move money between M-Pesa, Airtel Money, banks, and your wallet.',
           style: TextStyle(color: NyleColors.slate),
         ),
         const SizedBox(height: 18),
@@ -864,7 +864,7 @@ class HomeScreen extends StatelessWidget {
         const SizedBox(height: 10),
         MiniAppGrid(apps: miniApps.take(6).toList()),
         const SizedBox(height: 18),
-        const SectionTitle(title: 'Active route', action: 'Track'),
+        const SectionTitle(title: 'Transfer in progress', action: 'Track'),
         const SizedBox(height: 10),
         const RouteStatusCard(),
         const SizedBox(height: 18),
@@ -1155,7 +1155,7 @@ class RouteStatusCard extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           const Text(
-            'KES 18,420 expected to arrive after provider confirmation.',
+            'KES 18,420 expected to arrive after payment confirmation.',
             style: TextStyle(color: NyleColors.slate, height: 1.45),
           ),
           const SizedBox(height: 16),
@@ -1172,7 +1172,7 @@ class RouteTimeline extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final steps = [
-      ('Quoted', true),
+      ('Checked', true),
       ('Debited', true),
       ('Provider', true),
       ('Settled', false),
@@ -1382,7 +1382,7 @@ class ProfileScreen extends StatelessWidget {
               ProfileRow(
                 icon: Icons.security_outlined,
                 title: 'Transaction OTP',
-                value: 'Required for high-risk routes',
+                value: 'Required for large or unusual transfers',
                 color: NyleColors.amber,
               ),
             ],
@@ -1394,7 +1394,7 @@ class ProfileScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: const [
               Text(
-                'Linked rails',
+                'Connected accounts',
                 style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
               ),
               SizedBox(height: 12),
@@ -1414,7 +1414,7 @@ class ProfileScreen extends StatelessWidget {
               Divider(height: 24),
               ProfileRow(
                 icon: Icons.currency_bitcoin,
-                title: 'Digital assets',
+                title: 'Crypto balances',
                 value: 'Verify fully to unlock',
                 color: NyleColors.amber,
               ),
@@ -1516,7 +1516,7 @@ class AppSidebar extends StatelessWidget {
                   ListTile(
                     leading: const Icon(Icons.help_outline),
                     title: const Text('Support'),
-                    subtitle: const Text('Help, limits, and route disputes'),
+                    subtitle: const Text('Help, limits, and payment issues'),
                     onTap: () {
                       Navigator.of(context).pop();
                       _openMiniApp(context, 'Support');
@@ -1595,7 +1595,7 @@ class MiniAppScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Route builder',
+                  'Transfer details',
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 14),
@@ -1621,13 +1621,13 @@ class MiniAppScreen extends StatelessWidget {
                     onPressed: () {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('Quote preview ready for API wiring.'),
+                          content: Text('Cost preview ready.'),
                           behavior: SnackBarBehavior.floating,
                         ),
                       );
                     },
-                    icon: const Icon(Icons.route_outlined),
-                    label: const Text('Get quote'),
+                    icon: const Icon(Icons.payments_outlined),
+                    label: const Text('Preview cost'),
                   ),
                 ),
               ],
@@ -1639,24 +1639,23 @@ class MiniAppScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'How it will behave',
+                  'What happens next',
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
                 ),
                 SizedBox(height: 12),
                 BehaviorLine(
-                  title: 'Quote first',
+                  title: 'Preview first',
                   body:
-                      'NylePay shows fee, speed, route path, and final amount before money moves.',
+                      'NylePay shows fee, speed, steps, and final amount before money moves.',
                 ),
                 BehaviorLine(
                   title: 'Confirm with PIN',
                   body:
-                      'The app asks for PIN or biometrics before executing sensitive routes.',
+                      'The app asks for PIN or fingerprint before sending money.',
                 ),
                 BehaviorLine(
-                  title: 'Track by route',
-                  body:
-                      'Each route gets a timeline from initiation through provider confirmation and settlement.',
+                  title: 'Track every transfer',
+                  body: 'Each transfer gets a timeline from start to arrival.',
                 ),
               ],
             ),
@@ -1669,19 +1668,19 @@ class MiniAppScreen extends StatelessWidget {
   String _sourceLabel(String title) {
     if (title.contains('Top')) return 'Top up from';
     if (title.contains('Pay')) return 'Pay from';
-    if (title.contains('Bridge')) return 'Digital asset source';
+    if (title.contains('Crypto')) return 'Crypto source';
     if (title.contains('Withdraw')) return 'Withdraw from';
-    return 'Source rail';
+    return 'From';
   }
 
   String _destinationLabel(String title) {
     if (title.contains('Top')) return 'NylePay wallet';
     if (title.contains('Pay')) return 'Till, Paybill, or Pochi details';
-    if (title.contains('Bridge')) {
+    if (title.contains('Crypto')) {
       return 'M-Pesa, Airtel Money, bank, or wallet';
     }
     if (title.contains('Withdraw')) return 'Destination account';
-    return 'Destination rail';
+    return 'To';
   }
 }
 
@@ -1951,7 +1950,7 @@ class BrandLockup extends StatelessWidget {
             ),
             if (!compact)
               const Text(
-                'One account. Many rails.',
+                'One account. Many ways to move money.',
                 style: TextStyle(
                   color: NyleColors.slate,
                   fontSize: 12,
@@ -2277,7 +2276,7 @@ class _Action {
 const miniApps = [
   MiniApp(
     title: 'Move Money',
-    subtitle: 'Wallet, M-Pesa, Airtel, bank, and PesaLink routes',
+    subtitle: 'Wallet, M-Pesa, Airtel, bank, and PesaLink transfers',
     icon: Icons.route_outlined,
     color: NyleColors.blue,
   ),
@@ -2300,14 +2299,14 @@ const miniApps = [
     color: Color(0xFF7C3AED),
   ),
   MiniApp(
-    title: 'Bridge Crypto',
-    subtitle: 'Turn supported digital assets into useful local money',
+    title: 'Cash Out Crypto',
+    subtitle: 'Turn supported crypto into useful local money',
     icon: Icons.currency_bitcoin,
     color: Color(0xFF0891B2),
   ),
   MiniApp(
     title: 'Activity',
-    subtitle: 'Transactions, route timelines, receipts, and reversals',
+    subtitle: 'Transfers, receipts, and reversals',
     icon: Icons.receipt_long_outlined,
     color: Color(0xFF475569),
   ),
@@ -2336,7 +2335,7 @@ const sampleActivities = [
   ),
   Activity(
     title: 'Wallet to bank',
-    subtitle: 'PesaLink route completed',
+    subtitle: 'PesaLink transfer completed',
     amount: '-KES 12,000',
     icon: Icons.account_balance_outlined,
     color: NyleColors.blue,
