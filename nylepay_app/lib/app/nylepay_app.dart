@@ -1,0 +1,147 @@
+﻿part of '../main.dart';
+
+class NylePayApp extends StatelessWidget {
+  const NylePayApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'NylePay',
+      debugShowCheckedModeBanner: false,
+      locale: DevicePreview.locale(context),
+      builder: DevicePreview.appBuilder,
+      theme: ThemeData(
+        useMaterial3: true,
+        scaffoldBackgroundColor: NyleColors.canvas,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: NyleColors.blue,
+          primary: NyleColors.blue,
+          secondary: NyleColors.teal,
+          surface: Colors.white,
+        ),
+        fontFamily: 'Roboto',
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Colors.white,
+          foregroundColor: NyleColors.ink,
+          elevation: 0,
+          centerTitle: false,
+        ),
+        bottomNavigationBarTheme: const BottomNavigationBarThemeData(
+          selectedItemColor: NyleColors.blue,
+          unselectedItemColor: NyleColors.muted,
+          backgroundColor: Colors.white,
+          type: BottomNavigationBarType.fixed,
+          elevation: 12,
+        ),
+      ),
+      home: const NylePayShell(),
+    );
+  }
+}
+
+class NylePayShell extends StatefulWidget {
+  const NylePayShell({super.key});
+
+  @override
+  State<NylePayShell> createState() => _NylePayShellState();
+}
+
+class _NylePayShellState extends State<NylePayShell> {
+  AppStage _stage = AppStage.onboarding;
+  int _tab = 0;
+  String _pin = '';
+  bool _biometricsEnabled = true;
+  UserProfile _profile = UserProfile.sample();
+
+  void _completeOnboarding(UserProfile profile, String pin, bool biometrics) {
+    setState(() {
+      _profile = profile;
+      _pin = pin;
+      _biometricsEnabled = biometrics;
+      _stage = AppStage.app;
+    });
+  }
+
+  void _lock() {
+    setState(() => _stage = AppStage.passcode);
+  }
+
+  void _unlock() {
+    setState(() => _stage = AppStage.app);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return switch (_stage) {
+      AppStage.onboarding => OnboardingFlow(onComplete: _completeOnboarding),
+      AppStage.passcode => PasscodeScreen(
+        pin: _pin,
+        biometricsEnabled: _biometricsEnabled,
+        onUnlock: _unlock,
+      ),
+      AppStage.app => MainScaffold(
+        profile: _profile,
+        currentTab: _tab,
+        onTabChanged: (index) => setState(() => _tab = index),
+        onLock: _lock,
+      ),
+    };
+  }
+}
+
+enum AppStage { onboarding, passcode, app }
+
+class MainScaffold extends StatelessWidget {
+  const MainScaffold({
+    super.key,
+    required this.profile,
+    required this.currentTab,
+    required this.onTabChanged,
+    required this.onLock,
+  });
+
+  final UserProfile profile;
+  final int currentTab;
+  final ValueChanged<int> onTabChanged;
+  final VoidCallback onLock;
+
+  @override
+  Widget build(BuildContext context) {
+    final page = currentTab == 0
+        ? HomeScreen(profile: profile)
+        : ProfileScreen(profile: profile, onLock: onLock);
+
+    return Scaffold(
+      drawer: AppSidebar(profile: profile, onLock: onLock),
+      appBar: AppBar(
+        titleSpacing: 0,
+        title: const BrandLockup(compact: true),
+        actions: [
+          IconButton(
+            tooltip: 'Lock',
+            onPressed: onLock,
+            icon: const Icon(Icons.lock_outline),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: page,
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: currentTab,
+        onTap: onTabChanged,
+        items: const [
+          BottomNavigationBarItem(
+            icon: Icon(Icons.home_outlined),
+            activeIcon: Icon(Icons.home),
+            label: 'Home',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.person_outline),
+            activeIcon: Icon(Icons.person),
+            label: 'Profile',
+          ),
+        ],
+      ),
+    );
+  }
+}
