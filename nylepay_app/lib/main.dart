@@ -86,16 +86,16 @@ class _NylePayShellState extends State<NylePayShell> {
     return switch (_stage) {
       AppStage.onboarding => OnboardingFlow(onComplete: _completeOnboarding),
       AppStage.passcode => PasscodeScreen(
-          pin: _pin,
-          biometricsEnabled: _biometricsEnabled,
-          onUnlock: _unlock,
-        ),
+        pin: _pin,
+        biometricsEnabled: _biometricsEnabled,
+        onUnlock: _unlock,
+      ),
       AppStage.app => MainScaffold(
-          profile: _profile,
-          currentTab: _tab,
-          onTabChanged: (index) => setState(() => _tab = index),
-          onLock: _lock,
-        ),
+        profile: _profile,
+        currentTab: _tab,
+        onTabChanged: (index) => setState(() => _tab = index),
+        onLock: _lock,
+      ),
     };
   }
 }
@@ -106,13 +106,14 @@ class OnboardingFlow extends StatefulWidget {
   const OnboardingFlow({super.key, required this.onComplete});
 
   final void Function(UserProfile profile, String pin, bool biometrics)
-      onComplete;
+  onComplete;
 
   @override
   State<OnboardingFlow> createState() => _OnboardingFlowState();
 }
 
 class _OnboardingFlowState extends State<OnboardingFlow> {
+  bool _loginMode = false;
   int _step = 0;
   bool _phoneVerified = false;
   bool _emailVerified = false;
@@ -125,6 +126,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   final _emailCodeController = TextEditingController();
   final _pinController = TextEditingController();
   final _confirmPinController = TextEditingController();
+  final _loginPinController = TextEditingController();
 
   @override
   void dispose() {
@@ -135,7 +137,46 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     _emailCodeController.dispose();
     _pinController.dispose();
     _confirmPinController.dispose();
+    _loginPinController.dispose();
     super.dispose();
+  }
+
+  void _login() {
+    final pin = _loginPinController.text.trim();
+    if (pin.length != 4) {
+      _showMessage('Enter any 4 digit PIN for preview login.');
+      return;
+    }
+    widget.onComplete(_profileFromFields('Preview login'), pin, _biometrics);
+  }
+
+  void _skipVerification() {
+    setState(() {
+      _phoneVerified = true;
+      _emailVerified = true;
+      _step = 2;
+    });
+    _showMessage('Verification skipped for preview.');
+  }
+
+  UserProfile _profileFromFields(String kycLevel) {
+    final name = _nameController.text.trim().isEmpty
+        ? 'NylePay User'
+        : _nameController.text.trim();
+    final email = _emailController.text.trim().isEmpty
+        ? 'user@nylepay.co.ke'
+        : _emailController.text.trim();
+    final phone = _phoneController.text.trim().isEmpty
+        ? '+254700000000'
+        : _phoneController.text.trim();
+    return UserProfile(
+      name: name,
+      email: email,
+      phone: phone,
+      accountNumber: 'NPY84291350',
+      kycLevel: kycLevel,
+      biometricsEnabled: _biometrics,
+    );
   }
 
   void _next() {
@@ -150,15 +191,11 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         _showMessage('Enter matching 4 digit PINs.');
         return;
       }
-      final profile = UserProfile(
-        name: _nameController.text.trim(),
-        email: _emailController.text.trim(),
-        phone: _phoneController.text.trim(),
-        accountNumber: 'NPY84291350',
-        kycLevel: 'Phone and email verified',
-        biometricsEnabled: _biometrics,
+      widget.onComplete(
+        _profileFromFields('Phone and email verified'),
+        pin,
+        _biometrics,
       );
-      widget.onComplete(profile, pin, _biometrics);
       return;
     }
     setState(() => _step += 1);
@@ -182,6 +219,16 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
               const SizedBox(height: 20),
               const BrandLockup(),
               const SizedBox(height: 28),
+              AuthModeSwitch(
+                loginMode: _loginMode,
+                onChanged: (loginMode) {
+                  setState(() {
+                    _loginMode = loginMode;
+                    _step = 0;
+                  });
+                },
+              ),
+              const SizedBox(height: 22),
               Text(
                 _stepTitle,
                 style: const TextStyle(
@@ -201,48 +248,72 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                 ),
               ),
               const SizedBox(height: 24),
-              StepDots(current: _step, total: 3),
-              const SizedBox(height: 24),
+              if (!_loginMode) ...[
+                StepDots(current: _step, total: 3),
+                const SizedBox(height: 24),
+              ],
               AnimatedSwitcher(
                 duration: const Duration(milliseconds: 220),
-                child: switch (_step) {
-                  0 => _IdentityStep(
-                      key: const ValueKey('identity'),
-                      nameController: _nameController,
-                      phoneController: _phoneController,
-                      emailController: _emailController,
-                    ),
-                  1 => _VerificationStep(
-                      key: const ValueKey('verification'),
-                      phoneCodeController: _phoneCodeController,
-                      emailCodeController: _emailCodeController,
-                      phoneVerified: _phoneVerified,
-                      emailVerified: _emailVerified,
-                      onVerifyPhone: () {
-                        setState(() => _phoneVerified = true);
-                        _showMessage('Phone number verified.');
+                child: _loginMode
+                    ? _LoginStep(
+                        key: const ValueKey('login'),
+                        emailController: _emailController,
+                        phoneController: _phoneController,
+                        pinController: _loginPinController,
+                        biometrics: _biometrics,
+                        onBiometricsChanged: (value) {
+                          setState(() => _biometrics = value);
+                        },
+                        onDemoLogin: () {
+                          _emailController.text = 'amina@nylepay.co.ke';
+                          _phoneController.text = '+254712345678';
+                          _loginPinController.text = '1234';
+                          _login();
+                        },
+                      )
+                    : switch (_step) {
+                        0 => _IdentityStep(
+                          key: const ValueKey('identity'),
+                          nameController: _nameController,
+                          phoneController: _phoneController,
+                          emailController: _emailController,
+                        ),
+                        1 => _VerificationStep(
+                          key: const ValueKey('verification'),
+                          phoneCodeController: _phoneCodeController,
+                          emailCodeController: _emailCodeController,
+                          phoneVerified: _phoneVerified,
+                          emailVerified: _emailVerified,
+                          onVerifyPhone: () {
+                            setState(() => _phoneVerified = true);
+                            _showMessage('Phone number verified.');
+                          },
+                          onVerifyEmail: () {
+                            setState(() => _emailVerified = true);
+                            _showMessage('Email address verified.');
+                          },
+                          onSkip: _skipVerification,
+                        ),
+                        _ => _PinStep(
+                          key: const ValueKey('pin'),
+                          pinController: _pinController,
+                          confirmPinController: _confirmPinController,
+                          biometrics: _biometrics,
+                          onBiometricsChanged: (value) {
+                            setState(() => _biometrics = value);
+                          },
+                          onUseDemoPin: () {
+                            _pinController.text = '1234';
+                            _confirmPinController.text = '1234';
+                          },
+                        ),
                       },
-                      onVerifyEmail: () {
-                        setState(() => _emailVerified = true);
-                        _showMessage('Email address verified.');
-                      },
-                    ),
-                  _ => _PinStep(
-                      key: const ValueKey('pin'),
-                      pinController: _pinController,
-                      confirmPinController: _confirmPinController,
-                      biometrics: _biometrics,
-                      onBiometricsChanged: (value) {
-                        setState(() => _biometrics = value);
-                      },
-                    ),
-                },
               ),
               const SizedBox(height: 24),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
-                  onPressed: _next,
+                  onPressed: _loginMode ? _login : _next,
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(56),
                     shape: RoundedRectangleBorder(
@@ -250,10 +321,16 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                     ),
                     backgroundColor: NyleColors.blue,
                   ),
-                  child: Text(_step == 2 ? 'Enter NylePay' : 'Continue'),
+                  child: Text(
+                    _loginMode
+                        ? 'Login to dashboard'
+                        : _step == 2
+                        ? 'Complete registration'
+                        : 'Continue',
+                  ),
                 ),
               ),
-              if (_step > 0)
+              if (!_loginMode && _step > 0)
                 TextButton(
                   onPressed: () => setState(() => _step -= 1),
                   child: const Text('Back'),
@@ -266,6 +343,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   }
 
   String get _stepTitle {
+    if (_loginMode) return 'Login to your dashboard.';
     return switch (_step) {
       0 => 'Create your NylePay access.',
       1 => 'Verify phone and email.',
@@ -274,11 +352,94 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   }
 
   String get _stepCopy {
+    if (_loginMode) {
+      return 'Use your phone or email with a 4 digit passcode. For now, any 4 digits lets you preview the app.';
+    }
     return switch (_step) {
-      0 => 'This app is for users moving money across M-Pesa, Airtel Money, banks, wallet, Paybill, Till, Pochi, and supported digital asset rails.',
-      1 => 'Phone and email verification unlock your wallet identity before money movement begins.',
-      _ => 'Your PIN becomes the daily login passcode. Fingerprint login can be enabled on supported devices.',
+      0 =>
+        'This app is for users moving money across M-Pesa, Airtel Money, banks, wallet, Paybill, Till, Pochi, and supported digital asset rails.',
+      1 =>
+        'Phone and email verification unlock your wallet identity before money movement begins.',
+      _ =>
+        'Your PIN becomes the daily login passcode. Fingerprint login can be enabled on supported devices.',
     };
+  }
+}
+
+class AuthModeSwitch extends StatelessWidget {
+  const AuthModeSwitch({
+    super.key,
+    required this.loginMode,
+    required this.onChanged,
+  });
+
+  final bool loginMode;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: NyleColors.border),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _ModeButton(
+              label: 'Register',
+              selected: !loginMode,
+              onTap: () => onChanged(false),
+            ),
+          ),
+          Expanded(
+            child: _ModeButton(
+              label: 'Login',
+              selected: loginMode,
+              onTap: () => onChanged(true),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ModeButton extends StatelessWidget {
+  const _ModeButton({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        height: 42,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? NyleColors.blue : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? Colors.white : NyleColors.slate,
+            fontWeight: FontWeight.w900,
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -324,6 +485,90 @@ class _IdentityStep extends StatelessWidget {
   }
 }
 
+class _LoginStep extends StatelessWidget {
+  const _LoginStep({
+    super.key,
+    required this.emailController,
+    required this.phoneController,
+    required this.pinController,
+    required this.biometrics,
+    required this.onBiometricsChanged,
+    required this.onDemoLogin,
+  });
+
+  final TextEditingController emailController;
+  final TextEditingController phoneController;
+  final TextEditingController pinController;
+  final bool biometrics;
+  final ValueChanged<bool> onBiometricsChanged;
+  final VoidCallback onDemoLogin;
+
+  @override
+  Widget build(BuildContext context) {
+    return NyleCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          NyleTextField(
+            controller: emailController,
+            label: 'Email address',
+            icon: Icons.mail_outline,
+            keyboardType: TextInputType.emailAddress,
+          ),
+          const SizedBox(height: 14),
+          NyleTextField(
+            controller: phoneController,
+            label: 'Phone number',
+            icon: Icons.phone_iphone,
+            keyboardType: TextInputType.phone,
+          ),
+          const SizedBox(height: 14),
+          NyleTextField(
+            controller: pinController,
+            label: '4 digit PIN',
+            icon: Icons.pin_outlined,
+            obscureText: true,
+            maxLength: 4,
+            keyboardType: TextInputType.number,
+          ),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: NyleColors.blueSoft,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: NyleColors.blueBorder),
+            ),
+            child: SwitchListTile(
+              value: biometrics,
+              onChanged: onBiometricsChanged,
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(Icons.fingerprint, color: NyleColors.blue),
+              title: const Text(
+                'Use fingerprint next time',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+              subtitle: const Text(
+                'Native biometric login will be wired later.',
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: onDemoLogin,
+              icon: const Icon(Icons.bolt_outlined),
+              label: const Text('Use demo login'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _VerificationStep extends StatelessWidget {
   const _VerificationStep({
     super.key,
@@ -333,6 +578,7 @@ class _VerificationStep extends StatelessWidget {
     required this.emailVerified,
     required this.onVerifyPhone,
     required this.onVerifyEmail,
+    required this.onSkip,
   });
 
   final TextEditingController phoneCodeController;
@@ -341,6 +587,7 @@ class _VerificationStep extends StatelessWidget {
   final bool emailVerified;
   final VoidCallback onVerifyPhone;
   final VoidCallback onVerifyEmail;
+  final VoidCallback onSkip;
 
   @override
   Widget build(BuildContext context) {
@@ -363,6 +610,15 @@ class _VerificationStep extends StatelessWidget {
           onVerify: onVerifyEmail,
           icon: Icons.mark_email_read_outlined,
         ),
+        const SizedBox(height: 14),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: onSkip,
+            icon: const Icon(Icons.visibility_outlined),
+            label: const Text('Skip verification for preview'),
+          ),
+        ),
       ],
     );
   }
@@ -375,12 +631,14 @@ class _PinStep extends StatelessWidget {
     required this.confirmPinController,
     required this.biometrics,
     required this.onBiometricsChanged,
+    required this.onUseDemoPin,
   });
 
   final TextEditingController pinController;
   final TextEditingController confirmPinController;
   final bool biometrics;
   final ValueChanged<bool> onBiometricsChanged;
+  final VoidCallback onUseDemoPin;
 
   @override
   Widget build(BuildContext context) {
@@ -423,6 +681,15 @@ class _PinStep extends StatelessWidget {
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),
               subtitle: const Text('Mocked for now, ready for native wiring.'),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: onUseDemoPin,
+              icon: const Icon(Icons.pin_outlined),
+              label: const Text('Use demo PIN 1234'),
             ),
           ),
         ],
@@ -498,7 +765,9 @@ class _PasscodeScreenState extends State<PasscodeScreen> {
                 onTap: _tap,
                 onDelete: () {
                   if (_input.isNotEmpty) {
-                    setState(() => _input = _input.substring(0, _input.length - 1));
+                    setState(
+                      () => _input = _input.substring(0, _input.length - 1),
+                    );
                   }
                 },
                 onBiometric: widget.biometricsEnabled ? widget.onUnlock : null,
@@ -694,7 +963,10 @@ class _BalanceMeta extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: const TextStyle(color: Colors.white60, fontSize: 11)),
+          Text(
+            label,
+            style: const TextStyle(color: Colors.white60, fontSize: 11),
+          ),
           const SizedBox(height: 5),
           Text(
             value,
@@ -719,7 +991,11 @@ class QuickActions extends StatelessWidget {
       _Action('Top up', Icons.add_card_outlined, const Color(0xFF2563EB)),
       _Action('Send', Icons.near_me_outlined, const Color(0xFF0D9488)),
       _Action('Pay', Icons.storefront_outlined, const Color(0xFFD97706)),
-      _Action('Withdraw', Icons.account_balance_outlined, const Color(0xFF7C3AED)),
+      _Action(
+        'Withdraw',
+        Icons.account_balance_outlined,
+        const Color(0xFF7C3AED),
+      ),
     ];
     return Row(
       children: actions
@@ -996,11 +1272,7 @@ class ActivityTile extends StatelessWidget {
 }
 
 class ProfileScreen extends StatelessWidget {
-  const ProfileScreen({
-    super.key,
-    required this.profile,
-    required this.onLock,
-  });
+  const ProfileScreen({super.key, required this.profile, required this.onLock});
 
   final UserProfile profile;
   final VoidCallback onLock;
@@ -1155,11 +1427,7 @@ class ProfileScreen extends StatelessWidget {
 }
 
 class AppSidebar extends StatelessWidget {
-  const AppSidebar({
-    super.key,
-    required this.profile,
-    required this.onLock,
-  });
+  const AppSidebar({super.key, required this.profile, required this.onLock});
 
   final UserProfile profile;
   final VoidCallback onLock;
@@ -1377,15 +1645,18 @@ class MiniAppScreen extends StatelessWidget {
                 SizedBox(height: 12),
                 BehaviorLine(
                   title: 'Quote first',
-                  body: 'NylePay shows fee, speed, route path, and final amount before money moves.',
+                  body:
+                      'NylePay shows fee, speed, route path, and final amount before money moves.',
                 ),
                 BehaviorLine(
                   title: 'Confirm with PIN',
-                  body: 'The app asks for PIN or biometrics before executing sensitive routes.',
+                  body:
+                      'The app asks for PIN or biometrics before executing sensitive routes.',
                 ),
                 BehaviorLine(
                   title: 'Track by route',
-                  body: 'Each route gets a timeline from initiation through provider confirmation and settlement.',
+                  body:
+                      'Each route gets a timeline from initiation through provider confirmation and settlement.',
                 ),
               ],
             ),
@@ -1406,7 +1677,9 @@ class MiniAppScreen extends StatelessWidget {
   String _destinationLabel(String title) {
     if (title.contains('Top')) return 'NylePay wallet';
     if (title.contains('Pay')) return 'Till, Paybill, or Pochi details';
-    if (title.contains('Bridge')) return 'M-Pesa, Airtel Money, bank, or wallet';
+    if (title.contains('Bridge')) {
+      return 'M-Pesa, Airtel Money, bank, or wallet';
+    }
     if (title.contains('Withdraw')) return 'Destination account';
     return 'Destination rail';
   }
@@ -1431,7 +1704,10 @@ class BehaviorLine extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+                Text(
+                  title,
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
                 const SizedBox(height: 3),
                 Text(body, style: const TextStyle(color: NyleColors.slate)),
               ],
@@ -1636,11 +1912,7 @@ class NyleCard extends StatelessWidget {
 }
 
 class BrandLockup extends StatelessWidget {
-  const BrandLockup({
-    super.key,
-    this.compact = false,
-    this.centered = false,
-  });
+  const BrandLockup({super.key, this.compact = false, this.centered = false});
 
   final bool compact;
   final bool centered;
@@ -1789,10 +2061,7 @@ class NumberPad extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: PadButton(
-                  icon: Icons.fingerprint,
-                  onTap: onBiometric,
-                ),
+                child: PadButton(icon: Icons.fingerprint, onTap: onBiometric),
               ),
               Expanded(
                 child: PadButton(label: '0', onTap: () => onTap('0')),
@@ -1836,7 +2105,10 @@ class PadButton extends StatelessWidget {
           ),
           child: Center(
             child: icon != null
-                ? Icon(icon, color: onTap == null ? NyleColors.border : NyleColors.ink)
+                ? Icon(
+                    icon,
+                    color: onTap == null ? NyleColors.border : NyleColors.ink,
+                  )
                 : Text(
                     label ?? '',
                     style: const TextStyle(
@@ -1923,11 +2195,9 @@ class SectionTitle extends StatelessWidget {
 }
 
 void _openMiniApp(BuildContext context, String title) {
-  Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => MiniAppScreen(title: title),
-    ),
-  );
+  Navigator.of(
+    context,
+  ).push(MaterialPageRoute<void>(builder: (_) => MiniAppScreen(title: title)));
 }
 
 class UserProfile {
