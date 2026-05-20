@@ -9,7 +9,10 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -23,6 +26,9 @@ import java.util.Map;
  * 4. Rapid-fire — detect burst patterns (multiple txns within seconds)
  * 5. New account — stricter limits for accounts created less than 7 days ago
  * 6. IP anomaly — flag if user's IP changes mid-session
+ * 7. First-time beneficiary — soft flag when sending to a new destination [NEW]
+ * 8. Night-time large transaction — soft flag >30K KES between 11pm–5am EAT [NEW]
+ * 9. IP country mismatch — soft flag when non-KE IP sends to KE rails [NEW]
  *
  * When a check FAILS, the service:
  * - Returns a FraudCheckResult with blocked=true and reason
@@ -61,6 +67,15 @@ public class AntiFraudService {
     @Value("${fraud.enabled:true}")
     private boolean fraudEnabled;
 
+    @Value("${fraud.night-txn-threshold-kes:30000}")
+    private long nightTxnThresholdKes;
+
+    @Value("${fraud.night-start-hour:23}")
+    private int nightStartHour;
+
+    @Value("${fraud.night-end-hour:5}")
+    private int nightEndHour;
+
     private final TransactionRepository transactionRepository;
     private final StringRedisTemplate redisTemplate;
     private final AuditLogService auditLogService;
@@ -86,10 +101,24 @@ public class AntiFraudService {
     public FraudCheckResult checkTransaction(Long userId, BigDecimal amount,
             String txnType, LocalDateTime accountAge,
             HttpServletRequest request) {
+        return checkTransactionWithBeneficiary(userId, amount, txnType, accountAge, request, null, null);
+    }
+
+    /**
+     * Full check including beneficiary and IP-country signals.
+     *
+     * @param beneficiary  destination phone / account / address (nullable)
+     * @param destinationRail  e.g. "MPESA", "PESALINK" (nullable)
+     */
+    public FraudCheckResult checkTransactionWithBeneficiary(
+            Long userId, BigDecimal amount, String txnType, LocalDateTime accountAge,
+            HttpServletRequest request, String beneficiary, String destinationRail) {
+
         if (!fraudEnabled) {
             return FraudCheckResult.pass();
         }
 
+        // ── Blocking checks ───────────────────────────────────────────────────
         FraudCheckResult velocityResult = checkVelocity(userId);
         if (velocityResult.isBlocked()) {
             auditLogService.logFraudBlocked(userId, velocityResult.getReason(),
@@ -104,13 +133,6 @@ public class AntiFraudService {
             return dailyResult;
         }
 
-        if (amount.compareTo(BigDecimal.valueOf(largeTxnThresholdKes)) > 0) {
-            auditLogService.logFraudAlert(userId,
-                    "Large transaction: " + amount + " KES (threshold: " + largeTxnThresholdKes + ")",
-                    Map.of("amount", amount, "threshold", largeTxnThresholdKes, "txnType", txnType),
-                    request);
-        }
-
         FraudCheckResult rapidResult = checkRapidFire(userId);
         if (rapidResult.isBlocked()) {
             auditLogService.logFraudBlocked(userId, rapidResult.getReason(),
@@ -118,8 +140,28 @@ public class AntiFraudService {
             return rapidResult;
         }
 
-        recordTransactionEvent(userId);
+        // ── Soft-flag checks (log but allow) ──────────────────────────────────
+        if (amount.compareTo(BigDecimal.valueOf(largeTxnThresholdKes)) > 0) {
+            auditLogService.logFraudAlert(userId,
+                    "Large transaction: " + amount + " KES (threshold: " + largeTxnThresholdKes + ")",
+                    Map.of("amount", amount, "threshold", largeTxnThresholdKes, "txnType", txnType),
+                    request);
+        }
 
+        // Fix 9a: First-time beneficiary soft flag
+        if (beneficiary != null && !beneficiary.isBlank()) {
+            checkFirstTimeBeneficiary(userId, beneficiary, amount, request);
+        }
+
+        // Fix 9b: Night-time large transaction soft flag
+        checkNightTimeLargeTransaction(userId, amount, txnType, request);
+
+        // Fix 9c: IP country mismatch soft flag
+        if (request != null && destinationRail != null) {
+            checkIpCountryMismatch(userId, request, destinationRail, request);
+        }
+
+        recordTransactionEvent(userId);
         return FraudCheckResult.pass();
     }
 
@@ -207,6 +249,70 @@ public class AntiFraudService {
         return FraudCheckResult.pass();
     }
 
+    // Fix 9a: First-time beneficiary — soft flag
+    private void checkFirstTimeBeneficiary(Long userId, String beneficiary,
+            BigDecimal amount, HttpServletRequest request) {
+        // Redis key stores known beneficiaries for this user (set)
+        String key = "fraud:beneficiaries:" + userId;
+        try {
+            Boolean isNew = redisTemplate.opsForSet().isMember(key, beneficiary);
+            if (Boolean.FALSE.equals(isNew)) {
+                // Not seen before — soft flag if amount is also notable
+                auditLogService.logFraudAlert(userId,
+                        "First-time beneficiary detected with notable amount",
+                        Map.of("beneficiary", maskBeneficiary(beneficiary),
+                               "amount", amount,
+                               "check", "FIRST_TIME_BENEFICIARY"),
+                        request);
+            }
+            // Always add to known set; 30-day rolling window
+            redisTemplate.opsForSet().add(key, beneficiary);
+            redisTemplate.expire(key, Duration.ofDays(30));
+        } catch (Exception e) {
+            // Redis unavailable — skip silently (non-blocking check)
+        }
+    }
+
+    // Fix 9b: Night-time large transaction — soft flag
+    private void checkNightTimeLargeTransaction(Long userId, BigDecimal amount,
+            String txnType, HttpServletRequest request) {
+        if (amount.compareTo(BigDecimal.valueOf(nightTxnThresholdKes)) <= 0) return;
+        ZonedDateTime eatNow = ZonedDateTime.now(ZoneId.of("Africa/Nairobi"));
+        int hour = eatNow.getHour();
+        boolean isNight = hour >= nightStartHour || hour < nightEndHour;
+        if (isNight) {
+            auditLogService.logFraudAlert(userId,
+                    "Night-time large transaction: " + amount + " KES at " + hour + ":00 EAT",
+                    Map.of("amount", amount, "hour", hour, "txnType", txnType,
+                           "check", "NIGHT_LARGE_TRANSACTION"),
+                    request);
+        }
+    }
+
+    // Fix 9c: IP country mismatch — soft flag
+    private void checkIpCountryMismatch(Long userId, HttpServletRequest request,
+            String destinationRail, HttpServletRequest req) {
+        // Kenya-local rails that should normally come from KE IPs
+        List<String> localRails = List.of("MPESA", "AIRTEL_MONEY", "PESALINK", "TILL", "PAYBILL", "POCHI");
+        if (!localRails.contains(destinationRail)) return;
+
+        String ip = extractClientIp(request);
+        // Simple heuristic: Kenya IPs in well-known ranges. In production, use
+        // a GeoIP library (MaxMind GeoLite2). For now we check the CF-IPCountry
+        // header which Cloudflare/Render sets automatically.
+        String cfCountry = request.getHeader("CF-IPCountry");
+        if (cfCountry != null && !cfCountry.isBlank()
+                && !"KE".equalsIgnoreCase(cfCountry)
+                && !"XX".equalsIgnoreCase(cfCountry)) {  // XX = Cloudflare can't determine
+            auditLogService.logFraudAlert(userId,
+                    "IP country mismatch: transaction to " + destinationRail + " from country=" + cfCountry,
+                    Map.of("ip", ip, "cfCountry", cfCountry,
+                           "destinationRail", destinationRail,
+                           "check", "IP_COUNTRY_MISMATCH"),
+                    request);
+        }
+    }
+
     /**
      * Records a transaction event in Redis for velocity tracking.
      * Two keys: hourly counter and rapid-fire counter.
@@ -219,6 +325,19 @@ public class AntiFraudService {
         String rapidKey = "fraud:rapid:" + userId;
         redisTemplate.opsForValue().increment(rapidKey);
         redisTemplate.expire(rapidKey, Duration.ofSeconds(rapidFireWindowSeconds));
+    }
+
+    private String extractClientIp(HttpServletRequest request) {
+        String xff = request.getHeader("X-Forwarded-For");
+        if (xff != null && !xff.isBlank()) return xff.split(",")[0].trim();
+        String xri = request.getHeader("X-Real-IP");
+        if (xri != null && !xri.isBlank()) return xri;
+        return request.getRemoteAddr();
+    }
+
+    private String maskBeneficiary(String b) {
+        if (b == null || b.length() <= 4) return "****";
+        return b.substring(0, 2) + "****" + b.substring(b.length() - 2);
     }
 
 

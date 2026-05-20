@@ -4,6 +4,7 @@ import com.nyle.nylepay.models.Merchant;
 import com.nyle.nylepay.models.Transaction;
 import com.nyle.nylepay.repositories.MerchantRepository;
 import com.nyle.nylepay.repositories.TransactionRepository;
+import com.nyle.nylepay.services.BankTransferService;
 import com.nyle.nylepay.services.MpesaService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,13 +35,16 @@ public class SettlementService {
     private final MerchantRepository     merchantRepository;
     private final TransactionRepository  transactionRepository;
     private final MpesaService           mpesaService;
+    private final BankTransferService    bankTransferService;
 
     public SettlementService(MerchantRepository merchantRepository,
                               TransactionRepository transactionRepository,
-                              MpesaService mpesaService) {
+                              MpesaService mpesaService,
+                              BankTransferService bankTransferService) {
         this.merchantRepository    = merchantRepository;
         this.transactionRepository = transactionRepository;
         this.mpesaService          = mpesaService;
+        this.bankTransferService   = bankTransferService;
     }
 
     /**
@@ -109,9 +113,11 @@ public class SettlementService {
     @Transactional
     public void settle(Merchant merchant, BigDecimal amount) throws Exception {
         String ref = "NPY-SET-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase();
+        String provider;
 
         if (merchant.getSettlementPhone() != null && !merchant.getSettlementPhone().isBlank()) {
             // M-Pesa B2C payout
+            provider = "MPESA";
             int mpesaAmount = amount.setScale(0, java.math.RoundingMode.FLOOR).intValue();
             mpesaService.initiateB2C(
                     merchant.getSettlementPhone(),
@@ -120,20 +126,36 @@ public class SettlementService {
             );
             log.info("Settlement M-Pesa sent: merchantId={} phone={} amount={} ref={}",
                     merchant.getId(), merchant.getSettlementPhone(), mpesaAmount, ref);
-        } else if (merchant.getSettlementBankAccount() != null) {
-            // Bank transfer — logged for manual dispatch until Flutterwave bank payout is wired
-            log.info("[ACTION REQUIRED] Bank settlement pending: merchantId={} bank={} account={} amount={} ref={}",
-                    merchant.getId(), merchant.getSettlementBankName(),
-                    merchant.getSettlementBankAccount(), amount, ref);
+
+        } else if (merchant.getSettlementBankAccount() != null
+                   && !merchant.getSettlementBankAccount().isBlank()) {
+            // Fix 8: real bank transfer via BankTransferService / Flutterwave
+            provider = "BANK";
+            String bankCode    = merchant.getSettlementBankName() != null ? merchant.getSettlementBankName() : "KCB";
+            String narration   = "NylePay Settlement " + ref + " for " + merchant.getBusinessName();
+            bankTransferService.initiateLocalBankTransfer(
+                    "KE",
+                    merchant.getSettlementBankAccount(),
+                    bankCode,
+                    amount,
+                    merchant.getSettlementCurrency() != null ? merchant.getSettlementCurrency() : "KES",
+                    narration);
+            log.info("Settlement bank transfer dispatched: merchantId={} bank={} account=*{} amount={} ref={}",
+                    merchant.getId(), bankCode,
+                    merchant.getSettlementBankAccount().length() > 4
+                        ? merchant.getSettlementBankAccount().substring(merchant.getSettlementBankAccount().length() - 4)
+                        : "****",
+                    amount, ref);
         } else {
             log.warn("Merchant {} has no settlement destination configured — skipping.", merchant.getId());
             return;
         }
 
-        // Record settlement transaction
+        // Record settlement transaction with provider for audit trail
         Transaction tx = new Transaction();
         tx.setUserId(merchant.getUserId());
         tx.setType("SETTLEMENT");
+        tx.setProvider(provider);
         tx.setAmount(amount);
         tx.setCurrency(merchant.getSettlementCurrency());
         tx.setStatus("COMPLETED");

@@ -7,6 +7,7 @@ import com.nyle.nylepay.models.User;
 import com.nyle.nylepay.services.AdminService;
 import com.nyle.nylepay.services.TransactionService;
 import com.nyle.nylepay.services.UserService;
+import com.nyle.nylepay.services.merchant.WebhookDeliveryService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -20,13 +21,16 @@ public class AdminController {
     private final AdminService adminService;
     private final TransactionService transactionService;
     private final UserService userService;
+    private final WebhookDeliveryService webhookDeliveryService;
 
     public AdminController(AdminService adminService,
             TransactionService transactionService,
-            UserService userService) {
-        this.adminService = adminService;
-        this.transactionService = transactionService;
-        this.userService = userService;
+            UserService userService,
+            WebhookDeliveryService webhookDeliveryService) {
+        this.adminService            = adminService;
+        this.transactionService      = transactionService;
+        this.userService             = userService;
+        this.webhookDeliveryService  = webhookDeliveryService;
     }
 
     // DASHBOARD METRICS
@@ -135,6 +139,34 @@ public class AdminController {
                     "authority", user.getLegalHoldAuthority(),
                     "courtOrderReference", user.getLegalHoldReference(),
                     "holdUntil", user.getLegalHoldUntil() != null ? user.getLegalHoldUntil() : "")));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    // WEBHOOK DELIVERY — Fix 10: visibility + manual retry
+    @GetMapping("/webhooks/failed")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> getFailedWebhooks(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        try {
+            var result = webhookDeliveryService.getFailedDeliveries(page, size);
+            return ResponseEntity.ok(ApiResponse.success("Failed webhook deliveries", Map.of(
+                    "content",       result.getContent(),
+                    "totalPages",    result.getTotalPages(),
+                    "totalElements", result.getTotalElements(),
+                    "page",  page,
+                    "size",  size)));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @PostMapping("/webhooks/{id}/retry")
+    public ResponseEntity<ApiResponse<String>> retryWebhookDelivery(@PathVariable Long id) {
+        try {
+            webhookDeliveryService.adminRetry(id);
+            return ResponseEntity.ok(ApiResponse.success("Webhook retry queued for delivery log id=" + id));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
         }
