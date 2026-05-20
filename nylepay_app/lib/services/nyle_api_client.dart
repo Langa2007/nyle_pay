@@ -1,4 +1,4 @@
-﻿part of '../main.dart';
+part of '../main.dart';
 
 class NyleApiClient {
   static const String baseUrl = 'https://nyle-pay.onrender.com';
@@ -33,6 +33,22 @@ class NyleApiClient {
     );
     final json = _check(response);
     return ApiSession.fromJson(json['data'] as Map<String, dynamic>? ?? {});
+  }
+
+  Future<void> saveAppPin({required String token, required String pin}) async {
+    if (token.isEmpty) return;
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/app-pin/setup'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({'pin': pin}),
+    );
+    if (response.statusCode == 404 || response.statusCode == 403) {
+      return;
+    }
+    _check(response);
   }
 
   Map<String, dynamic> _check(http.Response response) {

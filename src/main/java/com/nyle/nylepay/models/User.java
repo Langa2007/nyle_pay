@@ -45,6 +45,11 @@ public class User {
     private boolean otpEnabled = false;
     private String otpSecret;  // TOTP secret or null if SMS-only OTP
 
+    // App PIN is stored as a BCrypt hash, never as the raw 4-digit value.
+    private String appPinHash;
+    private LocalDateTime appPinUpdatedAt;
+    private LocalDateTime appLastUnlockAt;
+
     // Brute-force protection
     @Column(columnDefinition = "integer default 0")
     private int failedLoginAttempts = 0;
@@ -110,6 +115,12 @@ public class User {
     public void setOtpEnabled(boolean otpEnabled)              { this.otpEnabled = otpEnabled; }
     public String getOtpSecret()                               { return otpSecret; }
     public void setOtpSecret(String otpSecret)                 { this.otpSecret = otpSecret; }
+    public String getAppPinHash()                              { return appPinHash; }
+    public void setAppPinHash(String appPinHash)               { this.appPinHash = appPinHash; }
+    public LocalDateTime getAppPinUpdatedAt()                  { return appPinUpdatedAt; }
+    public void setAppPinUpdatedAt(LocalDateTime appPinUpdatedAt) { this.appPinUpdatedAt = appPinUpdatedAt; }
+    public LocalDateTime getAppLastUnlockAt()                  { return appLastUnlockAt; }
+    public void setAppLastUnlockAt(LocalDateTime appLastUnlockAt) { this.appLastUnlockAt = appLastUnlockAt; }
     public int getFailedLoginAttempts()                        { return failedLoginAttempts; }
     public void setFailedLoginAttempts(int attempts)           { this.failedLoginAttempts = attempts; }
     public LocalDateTime getLockoutUntil()                     { return lockoutUntil; }

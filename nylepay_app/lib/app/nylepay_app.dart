@@ -48,6 +48,7 @@ class NylePayShell extends StatefulWidget {
 
 class _NylePayShellState extends State<NylePayShell> {
   final _sessionStore = SessionStore();
+  final _api = NyleApiClient();
   AppStage _stage = AppStage.onboarding;
   int _tab = 0;
   String _pin = '';
@@ -89,6 +90,7 @@ class _NylePayShellState extends State<NylePayShell> {
       pin: pin,
       biometricsEnabled: biometrics,
     );
+    _api.saveAppPin(token: profile.token, pin: pin).catchError((_) {});
   }
 
   void _lock() {

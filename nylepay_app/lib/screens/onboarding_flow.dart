@@ -1,4 +1,4 @@
-﻿part of '../main.dart';
+part of '../main.dart';
 
 class OnboardingFlow extends StatefulWidget {
   const OnboardingFlow({super.key, required this.onComplete});
@@ -12,6 +12,7 @@ class OnboardingFlow extends StatefulWidget {
 
 class _OnboardingFlowState extends State<OnboardingFlow> {
   final _api = NyleApiClient();
+  final _sessionStore = SessionStore();
   bool _loginMode = false;
   int _step = 0;
   bool _emailVerified = false;
@@ -96,6 +97,25 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
 
     await _runApiCall(() async {
       final session = await _api.confirmEmailCode(email: email, code: code);
+      final savedSession = await _sessionStore.loadForEmail(email);
+      if (savedSession != null) {
+        final updatedProfile = savedSession.profile.copyWith(
+          name: session.fullName.isNotEmpty ? session.fullName : null,
+          email: session.email.isNotEmpty ? session.email : email,
+          accountNumber: session.accountNumber.isNotEmpty
+              ? session.accountNumber
+              : null,
+          token: session.token,
+          userId: session.userId,
+          kycLevel: 'Email confirmed',
+        );
+        widget.onComplete(
+          updatedProfile,
+          savedSession.pin,
+          savedSession.biometricsEnabled,
+        );
+        return;
+      }
       setState(() {
         _pendingSession = session;
         _emailVerified = true;

@@ -58,6 +58,28 @@ class UserProfile {
     };
   }
 
+  UserProfile copyWith({
+    String? name,
+    String? email,
+    String? phone,
+    String? accountNumber,
+    String? kycLevel,
+    bool? biometricsEnabled,
+    String? token,
+    int? userId,
+  }) {
+    return UserProfile(
+      name: name ?? this.name,
+      email: email ?? this.email,
+      phone: phone ?? this.phone,
+      accountNumber: accountNumber ?? this.accountNumber,
+      kycLevel: kycLevel ?? this.kycLevel,
+      biometricsEnabled: biometricsEnabled ?? this.biometricsEnabled,
+      token: token ?? this.token,
+      userId: userId ?? this.userId,
+    );
+  }
+
   String get firstName => name.split(' ').first;
   String get initials {
     final parts = name.trim().split(RegExp(r'\s+'));

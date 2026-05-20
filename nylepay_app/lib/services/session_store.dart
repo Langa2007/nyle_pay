@@ -27,6 +27,16 @@ class SessionStore {
     );
   }
 
+  Future<SavedSession?> loadForEmail(String email) async {
+    final session = await load();
+    if (session == null) return null;
+    if (session.profile.email.trim().toLowerCase() !=
+        email.trim().toLowerCase()) {
+      return null;
+    }
+    return session;
+  }
+
   Future<void> save({
     required UserProfile profile,
     required String pin,
