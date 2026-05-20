@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:device_preview/device_preview.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
 void main() {
   runApp(
@@ -113,58 +116,126 @@ class OnboardingFlow extends StatefulWidget {
 }
 
 class _OnboardingFlowState extends State<OnboardingFlow> {
+  final _api = NyleApiClient();
   bool _loginMode = false;
   int _step = 0;
-  bool _phoneVerified = false;
   bool _emailVerified = false;
   bool _biometrics = true;
+  bool _busy = false;
+  ApiSession? _pendingSession;
 
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
   final _emailController = TextEditingController();
-  final _phoneCodeController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _confirmPasswordController = TextEditingController();
   final _emailCodeController = TextEditingController();
   final _pinController = TextEditingController();
   final _confirmPinController = TextEditingController();
-  final _loginPinController = TextEditingController();
 
   @override
   void dispose() {
     _nameController.dispose();
     _phoneController.dispose();
     _emailController.dispose();
-    _phoneCodeController.dispose();
+    _passwordController.dispose();
+    _confirmPasswordController.dispose();
     _emailCodeController.dispose();
     _pinController.dispose();
     _confirmPinController.dispose();
-    _loginPinController.dispose();
     super.dispose();
   }
 
-  void _login() {
-    final pin = _loginPinController.text.trim();
-    if (pin.length != 4) {
-      _showMessage('Enter any 4 digit PIN for preview login.');
+  Future<void> _requestEmailCode() async {
+    final email = _emailController.text.trim();
+    final password = _passwordController.text;
+    final name = _nameController.text.trim();
+
+    if (email.isEmpty || password.isEmpty) {
+      _showMessage('Enter your email and password.');
       return;
     }
-    widget.onComplete(_profileFromFields('Preview login'), pin, _biometrics);
+    if (!_loginMode) {
+      if (name.isEmpty) {
+        _showMessage('Enter your full name.');
+        return;
+      }
+      if (password.length < 8 ||
+          !_hasUpperLowerNumberSymbol(password) ||
+          password.toLowerCase().contains(
+            name.split(RegExp(r'\s+')).first.toLowerCase(),
+          )) {
+        _showMessage(
+          'Use 8+ characters with uppercase, lowercase, number, symbol, and not your first name.',
+        );
+        return;
+      }
+      if (password != _confirmPasswordController.text) {
+        _showMessage('Passwords do not match.');
+        return;
+      }
+    }
+
+    await _runApiCall(() async {
+      await _api.requestEmailCode(
+        fullName: name,
+        email: email,
+        password: password,
+        signup: !_loginMode,
+      );
+      setState(() {
+        _emailVerified = false;
+        _step = 1;
+      });
+      _showMessage('Email code sent.');
+    });
   }
 
-  void _skipVerification() {
-    setState(() {
-      _phoneVerified = true;
-      _emailVerified = true;
-      _step = 2;
+  Future<void> _confirmEmailCode() async {
+    final email = _emailController.text.trim();
+    final code = _emailCodeController.text.trim();
+    if (code.length != 6) {
+      _showMessage('Enter the 6 digit email code.');
+      return;
+    }
+
+    await _runApiCall(() async {
+      final session = await _api.confirmEmailCode(email: email, code: code);
+      setState(() {
+        _pendingSession = session;
+        _emailVerified = true;
+        _step = 2;
+      });
+      _showMessage('Email confirmed.');
     });
-    _showMessage('Verification skipped for preview.');
+  }
+
+  Future<void> _runApiCall(Future<void> Function() action) async {
+    setState(() => _busy = true);
+    try {
+      await action();
+    } on NyleApiException catch (error) {
+      _showMessage(error.message);
+    } catch (_) {
+      _showMessage('Could not connect. Please try again.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  bool _hasUpperLowerNumberSymbol(String password) {
+    return RegExp('[A-Z]').hasMatch(password) &&
+        RegExp('[a-z]').hasMatch(password) &&
+        RegExp(r'\d').hasMatch(password) &&
+        RegExp(r'[^A-Za-z0-9]').hasMatch(password);
   }
 
   UserProfile _profileFromFields(String kycLevel) {
     final name = _nameController.text.trim().isEmpty
-        ? 'NylePay User'
+        ? (_pendingSession?.fullName ?? 'NylePay User')
         : _nameController.text.trim();
     final email = _emailController.text.trim().isEmpty
-        ? 'user@nylepay.co.ke'
+        ? (_pendingSession?.email ?? 'user@nylepay.co.ke')
         : _emailController.text.trim();
     final phone = _phoneController.text.trim().isEmpty
         ? '+254700000000'
@@ -173,15 +244,24 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       name: name,
       email: email,
       phone: phone,
-      accountNumber: 'NPY84291350',
+      accountNumber: _pendingSession?.accountNumber.isNotEmpty == true
+          ? _pendingSession!.accountNumber
+          : 'NPY84291350',
       kycLevel: kycLevel,
       biometricsEnabled: _biometrics,
+      token: _pendingSession?.token ?? '',
+      userId: _pendingSession?.userId,
     );
   }
 
   void _next() {
-    if (_step == 1 && (!_phoneVerified || !_emailVerified)) {
-      _showMessage('Verify both phone and email to continue.');
+    if (_busy) return;
+    if (_step == 0) {
+      _requestEmailCode();
+      return;
+    }
+    if (_step == 1) {
+      _confirmEmailCode();
       return;
     }
     if (_step == 2) {
@@ -192,13 +272,12 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         return;
       }
       widget.onComplete(
-        _profileFromFields('Phone and email verified'),
+        _profileFromFields('Email confirmed'),
         pin,
         _biometrics,
       );
       return;
     }
-    setState(() => _step += 1);
   }
 
   void _showMessage(String message) {
@@ -248,72 +327,52 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                 ),
               ),
               const SizedBox(height: 24),
-              if (!_loginMode) ...[
-                StepDots(current: _step, total: 3),
-                const SizedBox(height: 24),
-              ],
+              StepDots(current: _step, total: 3),
+              const SizedBox(height: 24),
               AnimatedSwitcher(
                 duration: const Duration(milliseconds: 220),
-                child: _loginMode
-                    ? _LoginStep(
-                        key: const ValueKey('login'),
-                        emailController: _emailController,
-                        phoneController: _phoneController,
-                        pinController: _loginPinController,
-                        biometrics: _biometrics,
-                        onBiometricsChanged: (value) {
-                          setState(() => _biometrics = value);
-                        },
-                        onDemoLogin: () {
-                          _emailController.text = 'amina@nylepay.co.ke';
-                          _phoneController.text = '+254712345678';
-                          _loginPinController.text = '1234';
-                          _login();
-                        },
-                      )
-                    : switch (_step) {
-                        0 => _IdentityStep(
-                          key: const ValueKey('identity'),
-                          nameController: _nameController,
-                          phoneController: _phoneController,
-                          emailController: _emailController,
-                        ),
-                        1 => _VerificationStep(
-                          key: const ValueKey('verification'),
-                          phoneCodeController: _phoneCodeController,
-                          emailCodeController: _emailCodeController,
-                          phoneVerified: _phoneVerified,
-                          emailVerified: _emailVerified,
-                          onVerifyPhone: () {
-                            setState(() => _phoneVerified = true);
-                            _showMessage('Phone number verified.');
-                          },
-                          onVerifyEmail: () {
-                            setState(() => _emailVerified = true);
-                            _showMessage('Email address verified.');
-                          },
-                          onSkip: _skipVerification,
-                        ),
-                        _ => _PinStep(
-                          key: const ValueKey('pin'),
-                          pinController: _pinController,
-                          confirmPinController: _confirmPinController,
-                          biometrics: _biometrics,
-                          onBiometricsChanged: (value) {
-                            setState(() => _biometrics = value);
-                          },
-                          onUseDemoPin: () {
-                            _pinController.text = '1234';
-                            _confirmPinController.text = '1234';
-                          },
-                        ),
-                      },
+                child: switch (_step) {
+                  0 =>
+                    _loginMode
+                        ? _LoginStep(
+                            key: const ValueKey('login'),
+                            emailController: _emailController,
+                            passwordController: _passwordController,
+                          )
+                        : _IdentityStep(
+                            key: const ValueKey('identity'),
+                            nameController: _nameController,
+                            phoneController: _phoneController,
+                            emailController: _emailController,
+                            passwordController: _passwordController,
+                            confirmPasswordController:
+                                _confirmPasswordController,
+                          ),
+                  1 => _VerificationStep(
+                    key: const ValueKey('verification'),
+                    emailCodeController: _emailCodeController,
+                    emailVerified: _emailVerified,
+                  ),
+                  _ => _PinStep(
+                    key: const ValueKey('pin'),
+                    pinController: _pinController,
+                    confirmPinController: _confirmPinController,
+                    biometrics: _biometrics,
+                    onBiometricsChanged: (value) {
+                      setState(() => _biometrics = value);
+                    },
+                    onUseDemoPin: () {
+                      _pinController.text = '1234';
+                      _confirmPinController.text = '1234';
+                    },
+                  ),
+                },
               ),
               const SizedBox(height: 24),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
-                  onPressed: _loginMode ? _login : _next,
+                  onPressed: _busy ? null : _next,
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(56),
                     shape: RoundedRectangleBorder(
@@ -322,15 +381,19 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                     backgroundColor: NyleColors.blue,
                   ),
                   child: Text(
-                    _loginMode
-                        ? 'Login to home'
-                        : _step == 2
-                        ? 'Complete registration'
-                        : 'Continue',
+                    _busy
+                        ? 'Please wait...'
+                        : _step == 0
+                        ? (_loginMode
+                              ? 'Login and send code'
+                              : 'Send email code')
+                        : _step == 1
+                        ? 'Confirm email'
+                        : 'Complete setup',
                   ),
                 ),
               ),
-              if (!_loginMode && _step > 0)
+              if (_step > 0)
                 TextButton(
                   onPressed: () => setState(() => _step -= 1),
                   child: const Text('Back'),
@@ -343,23 +406,22 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   }
 
   String get _stepTitle {
-    if (_loginMode) return 'Login to your account.';
+    if (_loginMode && _step == 0) return 'Login to your account.';
     return switch (_step) {
       0 => 'Create your NylePay access.',
-      1 => 'Verify phone and email.',
+      1 => 'Confirm your email.',
       _ => 'Set your 4 digit login PIN.',
     };
   }
 
   String get _stepCopy {
-    if (_loginMode) {
-      return 'Use your phone or email with a 4 digit PIN. For now, any 4 digits lets you preview the app.';
+    if (_loginMode && _step == 0) {
+      return 'Use your email and password. We will send a code before opening your account.';
     }
     return switch (_step) {
       0 =>
         'This app is for users moving money between M-Pesa, Airtel Money, banks, wallet, Paybill, Till, Pochi, and supported crypto balances.',
-      1 =>
-        'Phone and email verification unlock your account before money movement begins.',
+      1 => 'Enter the code sent to your email address.',
       _ =>
         'Your PIN becomes the daily login code. Fingerprint login can be enabled on supported devices.',
     };
@@ -449,11 +511,15 @@ class _IdentityStep extends StatelessWidget {
     required this.nameController,
     required this.phoneController,
     required this.emailController,
+    required this.passwordController,
+    required this.confirmPasswordController,
   });
 
   final TextEditingController nameController;
   final TextEditingController phoneController;
   final TextEditingController emailController;
+  final TextEditingController passwordController;
+  final TextEditingController confirmPasswordController;
 
   @override
   Widget build(BuildContext context) {
@@ -479,6 +545,20 @@ class _IdentityStep extends StatelessWidget {
             icon: Icons.mail_outline,
             keyboardType: TextInputType.emailAddress,
           ),
+          const SizedBox(height: 14),
+          NyleTextField(
+            controller: passwordController,
+            label: 'Password',
+            icon: Icons.lock_outline,
+            obscureText: true,
+          ),
+          const SizedBox(height: 14),
+          NyleTextField(
+            controller: confirmPasswordController,
+            label: 'Confirm password',
+            icon: Icons.lock_reset_outlined,
+            obscureText: true,
+          ),
         ],
       ),
     );
@@ -489,19 +569,11 @@ class _LoginStep extends StatelessWidget {
   const _LoginStep({
     super.key,
     required this.emailController,
-    required this.phoneController,
-    required this.pinController,
-    required this.biometrics,
-    required this.onBiometricsChanged,
-    required this.onDemoLogin,
+    required this.passwordController,
   });
 
   final TextEditingController emailController;
-  final TextEditingController phoneController;
-  final TextEditingController pinController;
-  final bool biometrics;
-  final ValueChanged<bool> onBiometricsChanged;
-  final VoidCallback onDemoLogin;
+  final TextEditingController passwordController;
 
   @override
   Widget build(BuildContext context) {
@@ -517,51 +589,10 @@ class _LoginStep extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           NyleTextField(
-            controller: phoneController,
-            label: 'Phone number',
-            icon: Icons.phone_iphone,
-            keyboardType: TextInputType.phone,
-          ),
-          const SizedBox(height: 14),
-          NyleTextField(
-            controller: pinController,
-            label: '4 digit PIN',
-            icon: Icons.pin_outlined,
+            controller: passwordController,
+            label: 'Password',
+            icon: Icons.lock_outline,
             obscureText: true,
-            maxLength: 4,
-            keyboardType: TextInputType.number,
-          ),
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: NyleColors.blueSoft,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: NyleColors.blueBorder),
-            ),
-            child: SwitchListTile(
-              value: biometrics,
-              onChanged: onBiometricsChanged,
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              secondary: const Icon(Icons.fingerprint, color: NyleColors.blue),
-              title: const Text(
-                'Use fingerprint next time',
-                style: TextStyle(fontWeight: FontWeight.w800),
-              ),
-              subtitle: const Text(
-                'Fingerprint login will be connected later.',
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: onDemoLogin,
-              icon: const Icon(Icons.bolt_outlined),
-              label: const Text('Use demo login'),
-            ),
           ),
         ],
       ),
@@ -572,52 +603,23 @@ class _LoginStep extends StatelessWidget {
 class _VerificationStep extends StatelessWidget {
   const _VerificationStep({
     super.key,
-    required this.phoneCodeController,
     required this.emailCodeController,
-    required this.phoneVerified,
     required this.emailVerified,
-    required this.onVerifyPhone,
-    required this.onVerifyEmail,
-    required this.onSkip,
   });
 
-  final TextEditingController phoneCodeController;
   final TextEditingController emailCodeController;
-  final bool phoneVerified;
   final bool emailVerified;
-  final VoidCallback onVerifyPhone;
-  final VoidCallback onVerifyEmail;
-  final VoidCallback onSkip;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
         VerifyCard(
-          title: 'Phone verification',
-          subtitle: 'Enter the code sent by SMS.',
-          controller: phoneCodeController,
-          verified: phoneVerified,
-          onVerify: onVerifyPhone,
-          icon: Icons.sms_outlined,
-        ),
-        const SizedBox(height: 14),
-        VerifyCard(
           title: 'Email verification',
           subtitle: 'Enter the code sent to your inbox.',
           controller: emailCodeController,
           verified: emailVerified,
-          onVerify: onVerifyEmail,
           icon: Icons.mark_email_read_outlined,
-        ),
-        const SizedBox(height: 14),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: onSkip,
-            icon: const Icon(Icons.visibility_outlined),
-            label: const Text('Skip verification for preview'),
-          ),
         ),
       ],
     );
@@ -1764,16 +1766,16 @@ class VerifyCard extends StatelessWidget {
     required this.subtitle,
     required this.controller,
     required this.verified,
-    required this.onVerify,
     required this.icon,
+    this.onVerify,
   });
 
   final String title;
   final String subtitle;
   final TextEditingController controller;
   final bool verified;
-  final VoidCallback onVerify;
   final IconData icon;
+  final VoidCallback? onVerify;
 
   @override
   Widget build(BuildContext context) {
@@ -1820,14 +1822,16 @@ class VerifyCard extends StatelessWidget {
               maxLength: 6,
               keyboardType: TextInputType.number,
             ),
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                onPressed: onVerify,
-                child: const Text('Verify'),
+            if (onVerify != null) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: onVerify,
+                  child: const Text('Verify'),
+                ),
               ),
-            ),
+            ],
           ],
         ],
       ),
@@ -2199,6 +2203,93 @@ void _openMiniApp(BuildContext context, String title) {
   ).push(MaterialPageRoute<void>(builder: (_) => MiniAppScreen(title: title)));
 }
 
+class NyleApiClient {
+  static const String baseUrl = 'https://nyle-pay.onrender.com';
+
+  Future<void> requestEmailCode({
+    required String fullName,
+    required String email,
+    required String password,
+    required bool signup,
+  }) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/auth/business-access/request'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'fullName': fullName,
+        'email': email,
+        'password': password,
+        'mode': signup ? 'signup' : 'signin',
+      }),
+    );
+    _check(response);
+  }
+
+  Future<ApiSession> confirmEmailCode({
+    required String email,
+    required String code,
+  }) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/auth/business-access/confirm'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'email': email, 'code': code}),
+    );
+    final json = _check(response);
+    return ApiSession.fromJson(json['data'] as Map<String, dynamic>? ?? {});
+  }
+
+  Map<String, dynamic> _check(http.Response response) {
+    final body = response.body.isEmpty
+        ? <String, dynamic>{}
+        : jsonDecode(response.body) as Map<String, dynamic>;
+    final ok =
+        response.statusCode >= 200 &&
+        response.statusCode < 300 &&
+        body['success'] == true;
+    if (!ok) {
+      throw NyleApiException(
+        (body['message'] as String?) ?? 'Request failed. Please try again.',
+      );
+    }
+    return body;
+  }
+}
+
+class ApiSession {
+  const ApiSession({
+    required this.token,
+    required this.userId,
+    required this.email,
+    required this.fullName,
+    required this.accountNumber,
+    required this.emailVerified,
+  });
+
+  factory ApiSession.fromJson(Map<String, dynamic> json) {
+    return ApiSession(
+      token: (json['token'] ?? '').toString(),
+      userId: json['userId'] is int ? json['userId'] as int : null,
+      email: (json['email'] ?? '').toString(),
+      fullName: (json['fullName'] ?? '').toString(),
+      accountNumber: (json['accountNumber'] ?? '').toString(),
+      emailVerified: json['emailVerified'] == true,
+    );
+  }
+
+  final String token;
+  final int? userId;
+  final String email;
+  final String fullName;
+  final String accountNumber;
+  final bool emailVerified;
+}
+
+class NyleApiException implements Exception {
+  const NyleApiException(this.message);
+
+  final String message;
+}
+
 class UserProfile {
   const UserProfile({
     required this.name,
@@ -2207,15 +2298,17 @@ class UserProfile {
     required this.accountNumber,
     required this.kycLevel,
     required this.biometricsEnabled,
+    this.token = '',
+    this.userId,
   });
 
   factory UserProfile.sample() {
     return const UserProfile(
       name: 'Amina Wanjiru',
-      email: 'amina@nylepay.co.ke',
+      email: 'your.email@example.com',
       phone: '+254712345678',
       accountNumber: 'NPY84291350',
-      kycLevel: 'Phone and email verified',
+      kycLevel: 'Email confirmed',
       biometricsEnabled: true,
     );
   }
@@ -2226,6 +2319,8 @@ class UserProfile {
   final String accountNumber;
   final String kycLevel;
   final bool biometricsEnabled;
+  final String token;
+  final int? userId;
 
   String get firstName => name.split(' ').first;
   String get initials {
