@@ -121,7 +121,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                       _accountNumberController.clear();
                     });
                   },
-                  onPreview: _previewPayLocal,
+                  onPreview: _submitPayLocal,
                 )
               : app.title == 'Top Up'
               ? _TopUpForm(
@@ -167,7 +167,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                       _destinationController.clear();
                     });
                   },
-                  onPreview: _previewSendMobileMoney,
+                  onPreview: _submitSendMobileMoney,
                 )
               : app.title == 'Move Money'
               ? _MoveMoneyBankForm(
@@ -187,7 +187,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                     );
                     _updatingBankText = false;
                   },
-                  onPreview: _previewMoveMoneyToBank,
+                  onPreview: _submitMoveMoneyToBank,
                 )
               : app.title == 'Visa'
               ? _VisaForm(
@@ -204,7 +204,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                       _cardNumberController.clear();
                     });
                   },
-                  onPreview: _previewVisaTransfer,
+                  onPreview: _submitVisaTransfer,
                 )
               : _GenericMiniAppForm(
                   sourceLabel: _sourceLabel(app.title),
@@ -255,9 +255,10 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     );
   }
 
-  void _previewPayLocal() {
+  Future<void> _submitPayLocal() async {
     final amount = _amountController.text.trim();
     final accountNumber = widget.profile?.accountNumber.trim() ?? '';
+    final session = _requireSession();
     final hasDestination = _payLocalRail == 'PAYBILL'
         ? _businessNumberController.text.trim().isNotEmpty &&
               _accountNumberController.text.trim().isNotEmpty
@@ -302,11 +303,34 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       );
       return;
     }
+    if (session == null) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${_railLabel(_payLocalRail)} preview ready.'),
-        behavior: SnackBarBehavior.floating,
+    final endpoint = switch (_payLocalRail) {
+      'PAYBILL' => 'paybill',
+      'TILL' => 'till',
+      'POCHI' => 'pochi',
+      'SEND_MONEY' => 'send',
+      _ => 'paybill',
+    };
+    final body = <String, dynamic>{
+      'paymentType': _payLocalRail == 'SEND_MONEY' ? 'SEND' : _payLocalRail,
+      'amount': amount,
+      'description': 'NylePay ${_railLabel(_payLocalRail)} payment',
+      if (_payLocalRail == 'PAYBILL') ...{
+        'paybillNumber': _businessNumberController.text.trim(),
+        'accountNumber': _accountNumberController.text.trim(),
+      },
+      if (_payLocalRail == 'TILL')
+        'tillNumber': _destinationController.text.trim(),
+      if (_isPhoneRail(_payLocalRail))
+        'recipientPhone': _destinationController.text.trim(),
+    };
+    await _runSubmit(
+      () => _api.localPayment(
+        token: session.token,
+        userId: session.userId,
+        endpoint: endpoint,
+        body: body,
       ),
     );
   }
@@ -374,7 +398,17 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         _showSnack('Enter a valid $_phoneNumberLength digit phone number.');
         return;
       }
-      _showSnack('Airtel Money top up preview ready.');
+      if (token.isEmpty) {
+        _showSnack('Login again to continue.');
+        return;
+      }
+      await _runSubmit(
+        () => _api.initiateAirtelTopUp(
+          token: token,
+          localPhone: phone,
+          amount: amount,
+        ),
+      );
       return;
     }
 
@@ -387,13 +421,28 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       _showSnack('Choose a supported bank and enter a valid account number.');
       return;
     }
-    _showSnack('${_selectedBank!.name} top up preview ready.');
+    if (userId == null || token.isEmpty) {
+      _showSnack('Login again to continue.');
+      return;
+    }
+    await _runSubmit(
+      () => _api.initiateBankTopUp(
+        token: token,
+        userId: userId,
+        amount: amount,
+        bankCode: _selectedBank!.code,
+        bankName: _selectedBank!.name,
+        bankAccount: _bankAccountController.text.trim(),
+      ),
+    );
+    return;
   }
 
-  void _previewSendMobileMoney() {
+  Future<void> _submitSendMobileMoney() async {
     final accountNumber = widget.profile?.accountNumber.trim() ?? '';
     final recipient = _destinationController.text.trim();
     final amount = _amountController.text.trim();
+    final session = _requireSession();
 
     if (accountNumber.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -422,18 +471,40 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${_mobileMoneyLabel(_sendRail)} send preview ready.'),
-        behavior: SnackBarBehavior.floating,
+    if (session == null) return;
+    if (_sendRail == 'MPESA') {
+      await _runSubmit(
+        () => _api.localPayment(
+          token: session.token,
+          userId: session.userId,
+          endpoint: 'send',
+          body: {
+            'paymentType': 'SEND',
+            'amount': amount,
+            'recipientPhone': recipient,
+            'description': 'NylePay send money',
+          },
+        ),
+      );
+      return;
+    }
+    await _runSubmit(
+      () => _api.executeRoute(
+        token: session.token,
+        sourceRail: 'NYLEPAY_WALLET',
+        destinationRail: 'AIRTEL_MONEY',
+        amount: amount,
+        destination: {'phone': recipient},
+        purpose: 'NylePay Airtel Money send',
       ),
     );
   }
 
-  void _previewMoveMoneyToBank() {
+  Future<void> _submitMoveMoneyToBank() async {
     final accountNumber = widget.profile?.accountNumber.trim() ?? '';
     final destinationAccount = _bankAccountController.text.trim();
     final amount = _amountController.text.trim();
+    final session = _requireSession();
 
     if (accountNumber.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -468,21 +539,32 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${_selectedBank!.name} bank transfer preview ready.'),
-        behavior: SnackBarBehavior.floating,
+    if (session == null) return;
+    await _runSubmit(
+      () => _api.executeRoute(
+        token: session.token,
+        sourceRail: 'NYLEPAY_WALLET',
+        destinationRail: 'BANK',
+        amount: amount,
+        destination: {
+          'accountNumber': destinationAccount,
+          'bankCode': _selectedBank!.code,
+          'country': 'KE',
+          'accountName': '',
+        },
+        purpose: 'NylePay bank transfer',
       ),
     );
   }
 
-  void _previewVisaTransfer() {
+  Future<void> _submitVisaTransfer() async {
     final accountNumber = widget.profile?.accountNumber.trim() ?? '';
     final recipientName = _recipientNameController.text.trim();
     final cardNumber = _cardNumberController.text.trim();
     final country = _countryController.text.trim();
     final currency = _currencyController.text.trim();
     final amount = _amountController.text.trim();
+    final session = _requireSession();
 
     if (accountNumber.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -517,12 +599,46 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${_visaRailLabel(_visaRail)} transfer preview ready.'),
-        behavior: SnackBarBehavior.floating,
+    if (session == null) return;
+    await _runSubmit(
+      () => _api.visaTransfer(
+        token: session.token,
+        userId: session.userId,
+        method: _visaRail,
+        recipientName: recipientName,
+        cardNumber: cardNumber,
+        country: country,
+        currency: currency,
+        amount: amount,
       ),
     );
+  }
+
+  _ApiUserSession? _requireSession() {
+    final userId = widget.profile?.userId;
+    final token = widget.profile?.token ?? '';
+    if (userId == null || token.isEmpty) {
+      _showSnack('Login again to continue.');
+      return null;
+    }
+    return _ApiUserSession(userId: userId, token: token);
+  }
+
+  Future<void> _runSubmit(
+    Future<Map<String, dynamic>> Function() action,
+  ) async {
+    setState(() => _busy = true);
+    try {
+      final result = await action();
+      if (!mounted) return;
+      _showSnack((result['message'] ?? 'Request sent to NylePay.').toString());
+    } on NyleApiException catch (error) {
+      if (mounted) _showSnack(error.message);
+    } catch (_) {
+      if (mounted) _showSnack('Could not complete the request.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   void _showSnack(String message) {
@@ -603,6 +719,13 @@ class _GenericMiniAppForm extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ApiUserSession {
+  const _ApiUserSession({required this.userId, required this.token});
+
+  final int userId;
+  final String token;
 }
 
 class _TopUpForm extends StatelessWidget {
@@ -1382,14 +1505,6 @@ String _railLabel(String rail) {
     'SEND_MONEY' => 'M-Pesa',
     _ => 'Payment',
   };
-}
-
-String _mobileMoneyLabel(String rail) {
-  return rail == 'AIRTEL' ? 'Airtel Money' : 'M-Pesa';
-}
-
-String _visaRailLabel(String rail) {
-  return rail == 'GLOBALPAY' ? 'GlobalPay' : 'Visa';
 }
 
 class _BankOption {

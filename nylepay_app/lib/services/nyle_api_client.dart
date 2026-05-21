@@ -83,6 +83,126 @@ class NyleApiClient {
     return digits;
   }
 
+  Future<Map<String, dynamic>> initiateAirtelTopUp({
+    required String token,
+    required String localPhone,
+    required String amount,
+  }) {
+    return executeRoute(
+      token: token,
+      sourceRail: 'AIRTEL_MONEY',
+      destinationRail: 'NYLEPAY_WALLET',
+      amount: amount,
+      destination: {'phone': _toKenyanMsisdn(localPhone)},
+      purpose: 'NylePay Airtel Money top up',
+    );
+  }
+
+  Future<Map<String, dynamic>> initiateBankTopUp({
+    required String token,
+    required int userId,
+    required String amount,
+    required String bankCode,
+    required String bankName,
+    required String bankAccount,
+  }) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/payments/deposit/bank'),
+      headers: _headers(token),
+      body: jsonEncode({
+        'userId': userId,
+        'amount': amount,
+        'currency': 'KSH',
+        'method': 'BANK',
+        'bankCode': bankCode,
+        'bankName': bankName,
+        'bankAccount': bankAccount,
+        'accountName': '',
+        'country': 'KE',
+      }),
+    );
+    final json = _check(response);
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> executeRoute({
+    required String token,
+    required String sourceRail,
+    required String destinationRail,
+    required String amount,
+    required Map<String, String> destination,
+    String sourceAsset = 'KSH',
+    String destinationAsset = 'KSH',
+    String purpose = 'NylePay route',
+  }) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/routes/execute'),
+      headers: _headers(token),
+      body: jsonEncode({
+        'sourceRail': sourceRail,
+        'destinationRail': destinationRail,
+        'sourceAsset': sourceAsset,
+        'destinationAsset': destinationAsset,
+        'amount': amount,
+        'country': 'KE',
+        'purpose': purpose,
+        'idempotencyKey': 'APP_${DateTime.now().millisecondsSinceEpoch}',
+        'destination': destination,
+      }),
+    );
+    final json = _check(response);
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> localPayment({
+    required String token,
+    required int userId,
+    required String endpoint,
+    required Map<String, dynamic> body,
+  }) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/payments/local/$endpoint'),
+      headers: _headers(token),
+      body: jsonEncode({'userId': userId, ...body}),
+    );
+    final json = _check(response);
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Future<Map<String, dynamic>> visaTransfer({
+    required String token,
+    required int userId,
+    required String method,
+    required String recipientName,
+    required String cardNumber,
+    required String country,
+    required String currency,
+    required String amount,
+  }) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/payments/visa/send'),
+      headers: _headers(token),
+      body: jsonEncode({
+        'userId': userId,
+        'method': method,
+        'recipientName': recipientName,
+        'cardNumber': cardNumber,
+        'country': country,
+        'currency': currency,
+        'amount': amount,
+      }),
+    );
+    final json = _check(response);
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  Map<String, String> _headers(String token) {
+    return {
+      'Content-Type': 'application/json',
+      if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
+
   Map<String, dynamic> _check(http.Response response) {
     final body = response.body.isEmpty
         ? <String, dynamic>{}

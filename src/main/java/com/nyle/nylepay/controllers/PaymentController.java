@@ -236,6 +236,55 @@ public class PaymentController {
         }
     }
 
+    @PostMapping("/visa/send")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> visaSend(
+            @RequestBody Map<String, Object> request) {
+        try {
+            Long userId = Long.valueOf(request.get("userId").toString());
+            BigDecimal amount = new BigDecimal(request.get("amount").toString());
+            String currency = firstNonBlank(asString(request.get("currency")), "USD").toUpperCase();
+            String method = firstNonBlank(asString(request.get("method")), "VISA_DIRECT").toUpperCase();
+            String cardNumber = digitsOnly(asString(request.get("cardNumber")));
+            String recipientName = firstNonBlank(asString(request.get("recipientName")), "");
+            String country = firstNonBlank(asString(request.get("country")), "");
+
+            if (!("VISA_DIRECT".equals(method) || "GLOBALPAY".equals(method))) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("Unsupported card transfer method"));
+            }
+            if (cardNumber == null || !cardNumber.matches("\\d{16}")) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("Card number must be 16 digits"));
+            }
+            if (recipientName.isBlank()) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("recipientName is required"));
+            }
+            if (country.isBlank()) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("country is required"));
+            }
+
+            String provider = "GLOBALPAY".equals(method) ? "GLOBALPAY" : "VISA";
+            String destination = provider + "|" + maskCard(cardNumber) + "|" + country + "|" + recipientName;
+            var transaction = transactionService.createWithdrawal(userId, provider, amount, currency, destination);
+
+            return ResponseEntity.ok(ApiResponse.success(
+                    provider + " transfer queued. Transaction Code: " + transaction.getTransactionCode(),
+                    Map.of(
+                            "transactionId", transaction.getId(),
+                            "transactionCode", transaction.getTransactionCode(),
+                            "provider", provider,
+                            "recipientName", recipientName,
+                            "cardLast4", cardNumber.substring(cardNumber.length() - 4),
+                            "country", country,
+                            "amount", amount,
+                            "currency", currency,
+                            "status", transaction.getStatus(),
+                            "message", "Card transfer is queued in NylePay. Live settlement depends on provider activation.")));
+        } catch (Exception e) {
+            log.error("Internal error during card transfer: {}", e.getMessage(), e);
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("Unable to queue card transfer. Please verify your details and try again."));
+        }
+    }
+
     @PostMapping("/withdraw")
     public ResponseEntity<ApiResponse<Map<String, Object>>> withdraw(
             @Valid @RequestBody WithdrawalRequest request) {
@@ -562,5 +611,16 @@ public class PaymentController {
 
     private String asString(Object value) {
         return value == null ? null : String.valueOf(value);
+    }
+
+    private String digitsOnly(String value) {
+        return value == null ? null : value.replaceAll("[^0-9]", "");
+    }
+
+    private String maskCard(String cardNumber) {
+        if (cardNumber == null || cardNumber.length() < 4) {
+            return "****";
+        }
+        return "************" + cardNumber.substring(cardNumber.length() - 4);
     }
 }
