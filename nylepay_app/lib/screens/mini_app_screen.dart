@@ -11,13 +11,17 @@ class MiniAppScreen extends StatefulWidget {
 }
 
 class _MiniAppScreenState extends State<MiniAppScreen> {
+  final _api = NyleApiClient();
   String _payLocalRail = 'PAYBILL';
   String _sendRail = 'MPESA';
+  String _topUpRail = 'MPESA';
   String _visaRail = 'VISA_DIRECT';
   _BankOption? _selectedBank;
   bool _updatingBankText = false;
+  bool _busy = false;
   final _sourceController = TextEditingController();
   final _destinationController = TextEditingController();
+  final _topUpPhoneController = TextEditingController();
   final _businessNumberController = TextEditingController();
   final _accountNumberController = TextEditingController();
   final _bankSearchController = TextEditingController();
@@ -46,6 +50,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
   void dispose() {
     _sourceController.dispose();
     _destinationController.dispose();
+    _topUpPhoneController.dispose();
     _businessNumberController.dispose();
     _accountNumberController.dispose();
     _bankSearchController.dispose();
@@ -117,6 +122,38 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                     });
                   },
                   onPreview: _previewPayLocal,
+                )
+              : app.title == 'Top Up'
+              ? _TopUpForm(
+                  rail: _topUpRail,
+                  busy: _busy,
+                  profile: widget.profile,
+                  phoneController: _topUpPhoneController,
+                  bankSearchController: _bankSearchController,
+                  bankAccountController: _bankAccountController,
+                  amountController: _amountController,
+                  selectedBank: _selectedBank,
+                  onRailChanged: (value) {
+                    setState(() {
+                      _topUpRail = value;
+                      _topUpPhoneController.clear();
+                      _bankSearchController.clear();
+                      _bankAccountController.clear();
+                      _selectedBank = null;
+                    });
+                  },
+                  onBankSelected: (bank) {
+                    setState(() {
+                      _selectedBank = bank;
+                    });
+                    _updatingBankText = true;
+                    _bankSearchController.text = bank.name;
+                    _bankSearchController.selection = TextSelection.collapsed(
+                      offset: bank.name.length,
+                    );
+                    _updatingBankText = false;
+                  },
+                  onSubmit: _submitTopUp,
                 )
               : app.title == 'Send'
               ? _SendMobileMoneyForm(
@@ -272,6 +309,85 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  Future<void> _submitTopUp() async {
+    final accountNumber = widget.profile?.accountNumber.trim() ?? '';
+    final userId = widget.profile?.userId;
+    final token = widget.profile?.token ?? '';
+    final amount = _amountController.text.trim();
+
+    if (accountNumber.isEmpty) {
+      _showSnack(
+        'Complete KYC to receive your official NylePay account first.',
+      );
+      return;
+    }
+    if (amount.isEmpty) {
+      _showSnack('Enter the amount.');
+      return;
+    }
+    if (!_isAmountAtLeast(amount, 10)) {
+      _showSnack('Minimum top up is KES 10.');
+      return;
+    }
+
+    if (_topUpRail == 'MPESA') {
+      final phone = _topUpPhoneController.text.trim();
+      if (!_isExactDigits(phone, _phoneNumberLength) ||
+          !phone.startsWith('07')) {
+        _showSnack('Enter a valid $_phoneNumberLength digit M-Pesa number.');
+        return;
+      }
+      if (userId == null || token.isEmpty) {
+        _showSnack('Login again to continue.');
+        return;
+      }
+
+      setState(() => _busy = true);
+      try {
+        final result = await _api.initiateMpesaTopUp(
+          token: token,
+          userId: userId,
+          localPhone: phone,
+          amount: amount,
+        );
+        if (!mounted) return;
+        _showSnack(
+          (result['message'] ?? 'M-Pesa top up started. Check your phone.')
+              .toString(),
+        );
+      } on NyleApiException catch (error) {
+        if (mounted) _showSnack(error.message);
+      } catch (_) {
+        if (mounted) _showSnack('Could not start M-Pesa top up.');
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      return;
+    }
+
+    if (_topUpRail == 'AIRTEL') {
+      final phone = _topUpPhoneController.text.trim();
+      if (!_isExactDigits(phone, _phoneNumberLength) ||
+          !phone.startsWith('0')) {
+        _showSnack('Enter a valid $_phoneNumberLength digit phone number.');
+        return;
+      }
+      _showSnack('Airtel Money top up preview ready.');
+      return;
+    }
+
+    if (_selectedBank == null ||
+        !_isDigitsInRange(
+          _bankAccountController.text,
+          _bankAccountMinLength,
+          _bankAccountMaxLength,
+        )) {
+      _showSnack('Choose a supported bank and enter a valid account number.');
+      return;
+    }
+    _showSnack('${_selectedBank!.name} top up preview ready.');
   }
 
   void _previewSendMobileMoney() {
@@ -483,6 +599,140 @@ class _GenericMiniAppForm extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           _PreviewButton(onPressed: onPreview),
+        ],
+      ),
+    );
+  }
+}
+
+class _TopUpForm extends StatelessWidget {
+  const _TopUpForm({
+    required this.rail,
+    required this.busy,
+    required this.profile,
+    required this.phoneController,
+    required this.bankSearchController,
+    required this.bankAccountController,
+    required this.amountController,
+    required this.selectedBank,
+    required this.onRailChanged,
+    required this.onBankSelected,
+    required this.onSubmit,
+  });
+
+  final String rail;
+  final bool busy;
+  final UserProfile? profile;
+  final TextEditingController phoneController;
+  final TextEditingController bankSearchController;
+  final TextEditingController bankAccountController;
+  final TextEditingController amountController;
+  final _BankOption? selectedBank;
+  final ValueChanged<String> onRailChanged;
+  final ValueChanged<_BankOption> onBankSelected;
+  final Future<void> Function() onSubmit;
+
+  @override
+  Widget build(BuildContext context) {
+    final isBank = rail == 'BANK';
+    final query = bankSearchController.text.trim().toLowerCase();
+    final matches = query.isEmpty
+        ? const <_BankOption>[]
+        : flutterwaveSupportedBanks
+              .where(
+                (bank) =>
+                    bank.name.toLowerCase().startsWith(query) ||
+                    bank.code.toLowerCase().startsWith(query),
+              )
+              .take(6)
+              .toList();
+
+    return NyleCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Top Up NylePay',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 14),
+          _NyleAccountSource(profile: profile, label: 'To NylePay account'),
+          const SizedBox(height: 12),
+          _NyleDropdownField(
+            value: rail,
+            label: 'Top up from',
+            icon: Icons.add_card_outlined,
+            items: const [
+              DropdownMenuItem(value: 'MPESA', child: Text('M-Pesa')),
+              DropdownMenuItem(value: 'AIRTEL', child: Text('Airtel Money')),
+              DropdownMenuItem(value: 'BANK', child: Text('Bank')),
+            ],
+            onChanged: onRailChanged,
+          ),
+          const SizedBox(height: 12),
+          if (isBank) ...[
+            NyleTextField(
+              controller: bankSearchController,
+              label: 'Search your bank',
+              icon: Icons.account_balance_outlined,
+            ),
+            if (query.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _BankSuggestions(
+                matches: matches,
+                selectedBank: selectedBank,
+                onSelected: onBankSelected,
+              ),
+            ],
+            const SizedBox(height: 12),
+            NyleTextField(
+              controller: bankAccountController,
+              label: 'Your bank account number',
+              icon: Icons.confirmation_number_outlined,
+              keyboardType: TextInputType.number,
+              maxLength: _bankAccountMaxLength,
+              inputFormatters: _digitsOnly(_bankAccountMaxLength),
+            ),
+          ] else
+            NyleTextField(
+              controller: phoneController,
+              label: rail == 'AIRTEL'
+                  ? 'Airtel Money phone number'
+                  : 'M-Pesa phone number',
+              icon: Icons.phone_iphone,
+              keyboardType: TextInputType.phone,
+              maxLength: _phoneNumberLength,
+              inputFormatters: _digitsOnly(_phoneNumberLength),
+            ),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: amountController,
+            label: 'Amount',
+            icon: Icons.payments_outlined,
+            keyboardType: TextInputType.number,
+            inputFormatters: _digitsOnly(_amountMaxLength),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: busy ? null : () => onSubmit(),
+              icon: busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.payments_outlined),
+              label: Text(
+                busy
+                    ? 'Starting...'
+                    : rail == 'MPESA'
+                    ? 'Start M-Pesa top up'
+                    : 'Preview top up',
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -961,9 +1211,13 @@ class _VisaForm extends StatelessWidget {
 }
 
 class _NyleAccountSource extends StatelessWidget {
-  const _NyleAccountSource({required this.profile});
+  const _NyleAccountSource({
+    required this.profile,
+    this.label = 'From NylePay account',
+  });
 
   final UserProfile? profile;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
@@ -991,8 +1245,8 @@ class _NyleAccountSource extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'From NylePay account',
+                Text(
+                  label,
                   style: TextStyle(
                     color: NyleColors.slate,
                     fontSize: 12,
@@ -1105,6 +1359,11 @@ bool _isDigitsInRange(String value, int minLength, int maxLength) {
   return trimmed.length >= minLength &&
       trimmed.length <= maxLength &&
       RegExp(r'^\d+$').hasMatch(trimmed);
+}
+
+bool _isAmountAtLeast(String value, int minimum) {
+  final amount = int.tryParse(value.trim());
+  return amount != null && amount >= minimum;
 }
 
 bool _isPhoneRail(String rail) {

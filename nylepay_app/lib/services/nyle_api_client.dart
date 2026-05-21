@@ -51,6 +51,38 @@ class NyleApiClient {
     _check(response);
   }
 
+  Future<Map<String, dynamic>> initiateMpesaTopUp({
+    required String token,
+    required int userId,
+    required String localPhone,
+    required String amount,
+  }) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/payments/deposit/mpesa'),
+      headers: {
+        'Content-Type': 'application/json',
+        if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'userId': userId,
+        'amount': amount,
+        'currency': 'KSH',
+        'method': 'MPESA',
+        'mpesaNumber': _toKenyanMsisdn(localPhone),
+      }),
+    );
+    final json = _check(response);
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
+  String _toKenyanMsisdn(String localPhone) {
+    final digits = localPhone.replaceAll(RegExp(r'\D'), '');
+    if (digits.length == 10 && digits.startsWith('0')) {
+      return '254${digits.substring(1)}';
+    }
+    return digits;
+  }
+
   Map<String, dynamic> _check(http.Response response) {
     final body = response.body.isEmpty
         ? <String, dynamic>{}
