@@ -196,6 +196,18 @@ class NyleApiClient {
     return json['data'] as Map<String, dynamic>? ?? {};
   }
 
+  Future<Map<String, dynamic>> getTransaction({
+    required String token,
+    required Object transactionId,
+  }) async {
+    final response = await http.get(
+      Uri.parse('$baseUrl/api/payments/transaction/$transactionId'),
+      headers: _headers(token),
+    );
+    final json = _check(response);
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
   Map<String, String> _headers(String token) {
     return {
       'Content-Type': 'application/json',

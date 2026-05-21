@@ -377,10 +377,8 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
           amount: amount,
         );
         if (!mounted) return;
-        _showSnack(
-          (result['message'] ?? 'M-Pesa top up started. Check your phone.')
-              .toString(),
-        );
+        _showSnack('M-Pesa request sent. Check your phone to finish.');
+        await _watchTopUpStatus(token: token, result: result);
       } on NyleApiException catch (error) {
         if (mounted) _showSnack(error.message);
       } catch (_) {
@@ -408,6 +406,12 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
           localPhone: phone,
           amount: amount,
         ),
+        onResult: (result) => _watchTopUpStatus(
+          token: token,
+          result: result,
+          failureMessage:
+              'Airtel Money top up was not completed. Your NylePay account was not credited.',
+        ),
       );
       return;
     }
@@ -433,6 +437,14 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         bankCode: _selectedBank!.code,
         bankName: _selectedBank!.name,
         bankAccount: _bankAccountController.text.trim(),
+      ),
+      onResult: (result) => _watchTopUpStatus(
+        token: token,
+        result: result,
+        failureMessage:
+            'Bank top up was not completed. Your NylePay account was not credited.',
+        waitingMessage:
+            'Bank top up is waiting for confirmation. Your account will be credited once the payment clears.',
       ),
     );
     return;
@@ -625,13 +637,17 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
   }
 
   Future<void> _runSubmit(
-    Future<Map<String, dynamic>> Function() action,
-  ) async {
+    Future<Map<String, dynamic>> Function() action, {
+    Future<void> Function(Map<String, dynamic> result)? onResult,
+  }) async {
     setState(() => _busy = true);
     try {
       final result = await action();
       if (!mounted) return;
-      _showSnack((result['message'] ?? 'Request sent to NylePay.').toString());
+      _showSnack(_friendlyRequestMessage(result));
+      if (onResult != null) {
+        await onResult(result);
+      }
     } on NyleApiException catch (error) {
       if (mounted) _showSnack(error.message);
     } catch (_) {
@@ -639,6 +655,110 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _watchTopUpStatus({
+    required String token,
+    required Map<String, dynamic> result,
+    String successMessage =
+        'Top up received. Your NylePay account has been credited.',
+    String failureMessage =
+        'Top up was not completed. Your NylePay account was not credited.',
+    String waitingMessage =
+        'Top up is still waiting for confirmation. We will update your balance once it clears.',
+  }) async {
+    final transactionId = result['transactionId'];
+    if (transactionId == null) return;
+
+    final immediateStatus = _transactionStatusFrom(result);
+    final immediateMessage = _topUpStatusMessage(
+      immediateStatus,
+      successMessage: successMessage,
+      failureMessage: failureMessage,
+    );
+    if (immediateMessage != null) {
+      _showSnack(immediateMessage);
+      return;
+    }
+
+    for (var attempt = 0; attempt < 20; attempt++) {
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (!mounted) return;
+
+      try {
+        final data = await _api.getTransaction(
+          token: token,
+          transactionId: transactionId,
+        );
+        final transaction = data['transaction'] as Map<String, dynamic>?;
+        final status = _transactionStatusFrom(transaction ?? data);
+        final statusMessage = _topUpStatusMessage(
+          status,
+          successMessage: successMessage,
+          failureMessage: failureMessage,
+        );
+
+        if (statusMessage != null) {
+          _showSnack(statusMessage);
+          return;
+        }
+      } catch (_) {
+        if (mounted) {
+          _showSnack(
+            'We could not refresh the top up status right now. Your NylePay account will update after confirmation.',
+          );
+        }
+        return;
+      }
+    }
+
+    if (mounted) {
+      _showSnack(waitingMessage);
+    }
+  }
+
+  String _transactionStatusFrom(Map<String, dynamic> value) {
+    return (value['status'] ?? value['transactionStatus'] ?? '')
+        .toString()
+        .toUpperCase();
+  }
+
+  String? _topUpStatusMessage(
+    String status, {
+    required String successMessage,
+    required String failureMessage,
+  }) {
+    if (status == 'COMPLETED') {
+      return successMessage;
+    }
+    if (status == 'FAILED' || status == 'EXPIRED' || status == 'CANCELLED') {
+      return failureMessage;
+    }
+    return null;
+  }
+
+  String _friendlyRequestMessage(Map<String, dynamic> result) {
+    final status = _transactionStatusFrom(result);
+    final message = (result['message'] ?? '').toString();
+
+    if (status == 'COMPLETED') {
+      return 'Done. Your NylePay account has been updated.';
+    }
+    if (status == 'FAILED' || status == 'EXPIRED' || status == 'CANCELLED') {
+      return 'This request was not completed. No money was moved.';
+    }
+    if (result.containsKey('bankDetails')) {
+      final reference = (result['reference'] ?? '').toString();
+      return reference.isEmpty
+          ? 'Bank top up created. Use the bank details shown to complete it.'
+          : 'Bank top up created. Use reference $reference when paying.';
+    }
+    if (status == 'PENDING' ||
+        status == 'PROCESSING' ||
+        status == 'INTAKE_INITIATED') {
+      return 'Request sent to NylePay. We will update your account after confirmation.';
+    }
+    return message.isEmpty ? 'Request sent to NylePay.' : message;
   }
 
   void _showSnack(String message) {

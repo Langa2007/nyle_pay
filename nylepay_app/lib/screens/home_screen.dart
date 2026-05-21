@@ -173,7 +173,7 @@ class QuickActions extends StatelessWidget {
                   borderRadius: BorderRadius.circular(12),
                   onTap: () => _openMiniApp(
                     context,
-                    action.label == 'Pay' ? 'Pay Local' : action.label,
+                    _miniAppTitleForAction(action.label),
                     profile: profile,
                   ),
                   child: Container(
@@ -205,6 +205,14 @@ class QuickActions extends StatelessWidget {
           .toList(),
     );
   }
+}
+
+String _miniAppTitleForAction(String label) {
+  return switch (label) {
+    'Pay' => 'Pay Local',
+    'Top up' => 'Top Up',
+    _ => label,
+  };
 }
 
 class MiniAppGrid extends StatelessWidget {
