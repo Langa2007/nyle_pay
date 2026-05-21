@@ -128,6 +128,7 @@ class NyleTextField extends StatelessWidget {
     this.keyboardType,
     this.obscureText = false,
     this.maxLength,
+    this.inputFormatters,
   });
 
   final TextEditingController? controller;
@@ -136,6 +137,7 @@ class NyleTextField extends StatelessWidget {
   final TextInputType? keyboardType;
   final bool obscureText;
   final int? maxLength;
+  final List<TextInputFormatter>? inputFormatters;
 
   @override
   Widget build(BuildContext context) {
@@ -144,6 +146,7 @@ class NyleTextField extends StatelessWidget {
       keyboardType: keyboardType,
       obscureText: obscureText,
       maxLength: maxLength,
+      inputFormatters: inputFormatters,
       decoration: InputDecoration(
         counterText: '',
         hintText: label,

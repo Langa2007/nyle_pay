@@ -238,6 +238,24 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       return;
     }
 
+    if (_isPhoneRail(_payLocalRail) &&
+        !_isExactDigits(_destinationController.text, _phoneNumberLength)) {
+      _showSnack('Enter a $_phoneNumberLength digit phone number.');
+      return;
+    }
+
+    if (_payLocalRail == 'TILL' &&
+        !_isDigitsInRange(_destinationController.text, 5, 7)) {
+      _showSnack('Enter a valid till number.');
+      return;
+    }
+
+    if (_payLocalRail == 'PAYBILL' &&
+        !_isDigitsInRange(_businessNumberController.text, 5, 8)) {
+      _showSnack('Enter a valid business number.');
+      return;
+    }
+
     if (amount.isEmpty || !hasDestination) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -283,6 +301,11 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       return;
     }
 
+    if (!_isExactDigits(recipient, _phoneNumberLength)) {
+      _showSnack('Enter a $_phoneNumberLength digit phone number.');
+      return;
+    }
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('${_mobileMoneyLabel(_sendRail)} send preview ready.'),
@@ -314,6 +337,17 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
           content: Text('Choose a supported bank, account number, and amount.'),
           behavior: SnackBarBehavior.floating,
         ),
+      );
+      return;
+    }
+
+    if (!_isDigitsInRange(
+      destinationAccount,
+      _bankAccountMinLength,
+      _bankAccountMaxLength,
+    )) {
+      _showSnack(
+        'Enter a valid bank account number ($_bankAccountMinLength-$_bankAccountMaxLength digits).',
       );
       return;
     }
@@ -362,11 +396,22 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       return;
     }
 
+    if (!_isExactDigits(cardNumber, _visaCardLength)) {
+      _showSnack('Enter a $_visaCardLength digit Visa card number.');
+      return;
+    }
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('${_visaRailLabel(_visaRail)} transfer preview ready.'),
         behavior: SnackBarBehavior.floating,
       ),
+    );
+  }
+
+  void _showSnack(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
     );
   }
 
@@ -434,6 +479,7 @@ class _GenericMiniAppForm extends StatelessWidget {
             label: 'Amount',
             icon: Icons.payments_outlined,
             keyboardType: TextInputType.number,
+            inputFormatters: _digitsOnly(_amountMaxLength),
           ),
           const SizedBox(height: 16),
           _PreviewButton(onPressed: onPreview),
@@ -503,12 +549,17 @@ class _PayLocalForm extends StatelessWidget {
               label: 'Business number',
               icon: Icons.storefront_outlined,
               keyboardType: TextInputType.number,
+              maxLength: _businessNumberMaxLength,
+              inputFormatters: _digitsOnly(_businessNumberMaxLength),
             ),
             const SizedBox(height: 12),
             NyleTextField(
               controller: accountNumberController,
               label: 'Account number',
               icon: Icons.confirmation_number_outlined,
+              keyboardType: TextInputType.number,
+              maxLength: _paybillAccountMaxLength,
+              inputFormatters: _digitsOnly(_paybillAccountMaxLength),
             ),
           ] else
             NyleTextField(
@@ -516,6 +567,8 @@ class _PayLocalForm extends StatelessWidget {
               label: _destinationHint(rail),
               icon: _destinationIcon(rail),
               keyboardType: TextInputType.phone,
+              maxLength: _payLocalDestinationMaxLength(rail),
+              inputFormatters: _digitsOnly(_payLocalDestinationMaxLength(rail)),
             ),
           const SizedBox(height: 12),
           NyleTextField(
@@ -523,6 +576,7 @@ class _PayLocalForm extends StatelessWidget {
             label: 'Amount',
             icon: Icons.payments_outlined,
             keyboardType: TextInputType.number,
+            inputFormatters: _digitsOnly(_amountMaxLength),
           ),
           const SizedBox(height: 16),
           _PreviewButton(onPressed: onPreview),
@@ -596,6 +650,8 @@ class _SendMobileMoneyForm extends StatelessWidget {
             label: _recipientLabel(rail),
             icon: Icons.person_outline,
             keyboardType: TextInputType.phone,
+            maxLength: _phoneNumberLength,
+            inputFormatters: _digitsOnly(_phoneNumberLength),
           ),
           const SizedBox(height: 12),
           NyleTextField(
@@ -603,6 +659,7 @@ class _SendMobileMoneyForm extends StatelessWidget {
             label: 'Amount',
             icon: Icons.payments_outlined,
             keyboardType: TextInputType.number,
+            inputFormatters: _digitsOnly(_amountMaxLength),
           ),
           const SizedBox(height: 16),
           _PreviewButton(onPressed: onPreview),
@@ -681,6 +738,8 @@ class _MoveMoneyBankForm extends StatelessWidget {
             label: 'Bank account number',
             icon: Icons.confirmation_number_outlined,
             keyboardType: TextInputType.number,
+            maxLength: _bankAccountMaxLength,
+            inputFormatters: _digitsOnly(_bankAccountMaxLength),
           ),
           const SizedBox(height: 12),
           NyleTextField(
@@ -688,6 +747,7 @@ class _MoveMoneyBankForm extends StatelessWidget {
             label: 'Amount',
             icon: Icons.payments_outlined,
             keyboardType: TextInputType.number,
+            inputFormatters: _digitsOnly(_amountMaxLength),
           ),
           const SizedBox(height: 16),
           _PreviewButton(onPressed: onPreview),
@@ -861,6 +921,8 @@ class _VisaForm extends StatelessWidget {
                 : 'Visa card number',
             icon: Icons.credit_card,
             keyboardType: TextInputType.number,
+            maxLength: _visaCardLength,
+            inputFormatters: _digitsOnly(_visaCardLength),
           ),
           const SizedBox(height: 12),
           NyleTextField(
@@ -885,6 +947,7 @@ class _VisaForm extends StatelessWidget {
                   label: 'Amount',
                   icon: Icons.payments_outlined,
                   keyboardType: TextInputType.number,
+                  inputFormatters: _digitsOnly(_amountMaxLength),
                 ),
               ),
             ],
@@ -1015,6 +1078,41 @@ class _PreviewButton extends StatelessWidget {
       ),
     );
   }
+}
+
+const _phoneNumberLength = 10;
+const _visaCardLength = 16;
+const _bankAccountMinLength = 6;
+const _bankAccountMaxLength = 16;
+const _businessNumberMaxLength = 8;
+const _paybillAccountMaxLength = 20;
+const _amountMaxLength = 9;
+
+List<TextInputFormatter> _digitsOnly(int maxLength) {
+  return [
+    FilteringTextInputFormatter.digitsOnly,
+    LengthLimitingTextInputFormatter(maxLength),
+  ];
+}
+
+bool _isExactDigits(String value, int length) {
+  final trimmed = value.trim();
+  return trimmed.length == length && RegExp(r'^\d+$').hasMatch(trimmed);
+}
+
+bool _isDigitsInRange(String value, int minLength, int maxLength) {
+  final trimmed = value.trim();
+  return trimmed.length >= minLength &&
+      trimmed.length <= maxLength &&
+      RegExp(r'^\d+$').hasMatch(trimmed);
+}
+
+bool _isPhoneRail(String rail) {
+  return rail == 'POCHI' || rail == 'SEND_MONEY';
+}
+
+int _payLocalDestinationMaxLength(String rail) {
+  return _isPhoneRail(rail) ? _phoneNumberLength : 7;
 }
 
 String _railLabel(String rail) {
