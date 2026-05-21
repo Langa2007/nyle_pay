@@ -12,11 +12,30 @@ class MiniAppScreen extends StatefulWidget {
 
 class _MiniAppScreenState extends State<MiniAppScreen> {
   String _payLocalRail = 'PAYBILL';
+  String _sendRail = 'MPESA';
+  _BankOption? _selectedBank;
+  bool _updatingBankText = false;
   final _sourceController = TextEditingController();
   final _destinationController = TextEditingController();
   final _businessNumberController = TextEditingController();
   final _accountNumberController = TextEditingController();
+  final _bankSearchController = TextEditingController();
+  final _bankAccountController = TextEditingController();
   final _amountController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _bankSearchController.addListener(() {
+      if (!mounted || _updatingBankText) return;
+      setState(() {
+        if (_selectedBank != null &&
+            _bankSearchController.text != _selectedBank!.name) {
+          _selectedBank = null;
+        }
+      });
+    });
+  }
 
   @override
   void dispose() {
@@ -24,6 +43,8 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     _destinationController.dispose();
     _businessNumberController.dispose();
     _accountNumberController.dispose();
+    _bankSearchController.dispose();
+    _bankAccountController.dispose();
     _amountController.dispose();
     super.dispose();
   }
@@ -87,6 +108,40 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                     });
                   },
                   onPreview: _previewPayLocal,
+                )
+              : app.title == 'Send'
+              ? _SendMobileMoneyForm(
+                  rail: _sendRail,
+                  profile: widget.profile,
+                  destinationController: _destinationController,
+                  amountController: _amountController,
+                  onRailChanged: (value) {
+                    setState(() {
+                      _sendRail = value;
+                      _destinationController.clear();
+                    });
+                  },
+                  onPreview: _previewSendMobileMoney,
+                )
+              : app.title == 'Move Money'
+              ? _MoveMoneyBankForm(
+                  profile: widget.profile,
+                  bankSearchController: _bankSearchController,
+                  bankAccountController: _bankAccountController,
+                  amountController: _amountController,
+                  selectedBank: _selectedBank,
+                  onBankSelected: (bank) {
+                    setState(() {
+                      _selectedBank = bank;
+                    });
+                    _updatingBankText = true;
+                    _bankSearchController.text = bank.name;
+                    _bankSearchController.selection = TextSelection.collapsed(
+                      offset: bank.name.length,
+                    );
+                    _updatingBankText = false;
+                  },
+                  onPreview: _previewMoveMoneyToBank,
                 )
               : _GenericMiniAppForm(
                   sourceLabel: _sourceLabel(app.title),
@@ -170,6 +225,76 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('${_railLabel(_payLocalRail)} preview ready.'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  void _previewSendMobileMoney() {
+    final accountNumber = widget.profile?.accountNumber.trim() ?? '';
+    final recipient = _destinationController.text.trim();
+    final amount = _amountController.text.trim();
+
+    if (accountNumber.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Complete KYC to receive your official NylePay account first.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    if (recipient.isEmpty || amount.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Enter recipient mobile number and amount.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${_mobileMoneyLabel(_sendRail)} send preview ready.'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  void _previewMoveMoneyToBank() {
+    final accountNumber = widget.profile?.accountNumber.trim() ?? '';
+    final destinationAccount = _bankAccountController.text.trim();
+    final amount = _amountController.text.trim();
+
+    if (accountNumber.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Complete KYC to receive your official NylePay account first.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    if (_selectedBank == null || destinationAccount.isEmpty || amount.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Choose a supported bank, account number, and amount.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${_selectedBank!.name} bank transfer preview ready.'),
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -355,6 +480,254 @@ class _PayLocalForm extends StatelessWidget {
   }
 }
 
+class _SendMobileMoneyForm extends StatelessWidget {
+  const _SendMobileMoneyForm({
+    required this.rail,
+    required this.profile,
+    required this.destinationController,
+    required this.amountController,
+    required this.onRailChanged,
+    required this.onPreview,
+  });
+
+  final String rail;
+  final UserProfile? profile;
+  final TextEditingController destinationController;
+  final TextEditingController amountController;
+  final ValueChanged<String> onRailChanged;
+  final VoidCallback onPreview;
+
+  @override
+  Widget build(BuildContext context) {
+    return NyleCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Send Mobile Money',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 14),
+          _NyleAccountSource(profile: profile),
+          const SizedBox(height: 12),
+          _NyleDropdownField(
+            value: rail,
+            label: 'Send to',
+            icon: Icons.phone_iphone,
+            items: const [
+              DropdownMenuItem(value: 'MPESA', child: Text('M-Pesa')),
+              DropdownMenuItem(value: 'AIRTEL', child: Text('Airtel Money')),
+            ],
+            onChanged: onRailChanged,
+          ),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: destinationController,
+            label: _recipientLabel(rail),
+            icon: Icons.person_outline,
+            keyboardType: TextInputType.phone,
+          ),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: amountController,
+            label: 'Amount',
+            icon: Icons.payments_outlined,
+            keyboardType: TextInputType.number,
+          ),
+          const SizedBox(height: 16),
+          _PreviewButton(onPressed: onPreview),
+        ],
+      ),
+    );
+  }
+
+  String _recipientLabel(String rail) {
+    return rail == 'AIRTEL'
+        ? 'Airtel Money recipient number'
+        : 'M-Pesa recipient number';
+  }
+}
+
+class _MoveMoneyBankForm extends StatelessWidget {
+  const _MoveMoneyBankForm({
+    required this.profile,
+    required this.bankSearchController,
+    required this.bankAccountController,
+    required this.amountController,
+    required this.selectedBank,
+    required this.onBankSelected,
+    required this.onPreview,
+  });
+
+  final UserProfile? profile;
+  final TextEditingController bankSearchController;
+  final TextEditingController bankAccountController;
+  final TextEditingController amountController;
+  final _BankOption? selectedBank;
+  final ValueChanged<_BankOption> onBankSelected;
+  final VoidCallback onPreview;
+
+  @override
+  Widget build(BuildContext context) {
+    final query = bankSearchController.text.trim().toLowerCase();
+    final matches = query.isEmpty
+        ? const <_BankOption>[]
+        : flutterwaveSupportedBanks
+              .where(
+                (bank) =>
+                    bank.name.toLowerCase().startsWith(query) ||
+                    bank.code.toLowerCase().startsWith(query),
+              )
+              .take(6)
+              .toList();
+
+    return NyleCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Move Money to Bank',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 14),
+          _NyleAccountSource(profile: profile),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: bankSearchController,
+            label: 'Search supported bank',
+            icon: Icons.account_balance_outlined,
+          ),
+          if (query.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _BankSuggestions(
+              matches: matches,
+              selectedBank: selectedBank,
+              onSelected: onBankSelected,
+            ),
+          ],
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: bankAccountController,
+            label: 'Bank account number',
+            icon: Icons.confirmation_number_outlined,
+            keyboardType: TextInputType.number,
+          ),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: amountController,
+            label: 'Amount',
+            icon: Icons.payments_outlined,
+            keyboardType: TextInputType.number,
+          ),
+          const SizedBox(height: 16),
+          _PreviewButton(onPressed: onPreview),
+        ],
+      ),
+    );
+  }
+}
+
+class _BankSuggestions extends StatelessWidget {
+  const _BankSuggestions({
+    required this.matches,
+    required this.selectedBank,
+    required this.onSelected,
+  });
+
+  final List<_BankOption> matches;
+  final _BankOption? selectedBank;
+  final ValueChanged<_BankOption> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    if (matches.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: NyleColors.field,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: NyleColors.border),
+        ),
+        child: const Text(
+          'No supported Flutterwave bank found.',
+          style: TextStyle(
+            color: NyleColors.slate,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: NyleColors.border),
+      ),
+      child: Column(
+        children: [
+          for (var i = 0; i < matches.length; i++) ...[
+            _BankSuggestionTile(
+              bank: matches[i],
+              selected: selectedBank?.code == matches[i].code,
+              onTap: () => onSelected(matches[i]),
+            ),
+            if (i != matches.length - 1)
+              const Divider(height: 1, color: NyleColors.border),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _BankSuggestionTile extends StatelessWidget {
+  const _BankSuggestionTile({
+    required this.bank,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _BankOption bank;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        child: Row(
+          children: [
+            Icon(
+              selected ? Icons.check_circle : Icons.account_balance_outlined,
+              color: selected ? NyleColors.teal : NyleColors.blue,
+              size: 20,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                bank.name,
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+            Text(
+              bank.code,
+              style: const TextStyle(
+                color: NyleColors.slate,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _NyleAccountSource extends StatelessWidget {
   const _NyleAccountSource({required this.profile});
 
@@ -387,7 +760,7 @@ class _NyleAccountSource extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Pay from NylePay account',
+                  'From NylePay account',
                   style: TextStyle(
                     color: NyleColors.slate,
                     fontSize: 12,
@@ -484,6 +857,35 @@ String _railLabel(String rail) {
     _ => 'Payment',
   };
 }
+
+String _mobileMoneyLabel(String rail) {
+  return rail == 'AIRTEL' ? 'Airtel Money' : 'M-Pesa';
+}
+
+class _BankOption {
+  const _BankOption({required this.name, required this.code});
+
+  final String name;
+  final String code;
+}
+
+const flutterwaveSupportedBanks = [
+  _BankOption(name: 'Absa Bank Kenya', code: 'ABS'),
+  _BankOption(name: 'Bank of Africa', code: 'BOA'),
+  _BankOption(name: 'Co-operative Bank', code: 'COO'),
+  _BankOption(name: 'Consolidated Bank', code: 'CNS'),
+  _BankOption(name: 'Diamond Trust Bank', code: 'DTB'),
+  _BankOption(name: 'Equity Bank', code: 'EQB'),
+  _BankOption(name: 'Family Bank', code: 'FAM'),
+  _BankOption(name: 'First Community Bank', code: 'FCB'),
+  _BankOption(name: 'Gulf African Bank', code: 'GAB'),
+  _BankOption(name: 'I&M Bank', code: 'IMB'),
+  _BankOption(name: 'KCB Bank Kenya', code: 'KCB'),
+  _BankOption(name: 'NCBA Bank', code: 'NCBA'),
+  _BankOption(name: 'NIC Bank', code: 'NIC'),
+  _BankOption(name: 'Stanbic Bank', code: 'STB'),
+  _BankOption(name: 'Standard Chartered', code: 'SCB'),
+];
 
 class BehaviorLine extends StatelessWidget {
   const BehaviorLine({super.key, required this.title, required this.body});
