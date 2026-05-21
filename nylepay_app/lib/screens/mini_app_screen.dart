@@ -13,6 +13,7 @@ class MiniAppScreen extends StatefulWidget {
 class _MiniAppScreenState extends State<MiniAppScreen> {
   String _payLocalRail = 'PAYBILL';
   String _sendRail = 'MPESA';
+  String _visaRail = 'VISA_DIRECT';
   _BankOption? _selectedBank;
   bool _updatingBankText = false;
   final _sourceController = TextEditingController();
@@ -21,6 +22,10 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
   final _accountNumberController = TextEditingController();
   final _bankSearchController = TextEditingController();
   final _bankAccountController = TextEditingController();
+  final _recipientNameController = TextEditingController();
+  final _cardNumberController = TextEditingController();
+  final _countryController = TextEditingController();
+  final _currencyController = TextEditingController(text: 'USD');
   final _amountController = TextEditingController();
 
   @override
@@ -45,6 +50,10 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     _accountNumberController.dispose();
     _bankSearchController.dispose();
     _bankAccountController.dispose();
+    _recipientNameController.dispose();
+    _cardNumberController.dispose();
+    _countryController.dispose();
+    _currencyController.dispose();
     _amountController.dispose();
     super.dispose();
   }
@@ -142,6 +151,23 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                     _updatingBankText = false;
                   },
                   onPreview: _previewMoveMoneyToBank,
+                )
+              : app.title == 'Visa'
+              ? _VisaForm(
+                  rail: _visaRail,
+                  profile: widget.profile,
+                  recipientNameController: _recipientNameController,
+                  cardNumberController: _cardNumberController,
+                  countryController: _countryController,
+                  currencyController: _currencyController,
+                  amountController: _amountController,
+                  onRailChanged: (value) {
+                    setState(() {
+                      _visaRail = value;
+                      _cardNumberController.clear();
+                    });
+                  },
+                  onPreview: _previewVisaTransfer,
                 )
               : _GenericMiniAppForm(
                   sourceLabel: _sourceLabel(app.title),
@@ -295,6 +321,50 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('${_selectedBank!.name} bank transfer preview ready.'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  void _previewVisaTransfer() {
+    final accountNumber = widget.profile?.accountNumber.trim() ?? '';
+    final recipientName = _recipientNameController.text.trim();
+    final cardNumber = _cardNumberController.text.trim();
+    final country = _countryController.text.trim();
+    final currency = _currencyController.text.trim();
+    final amount = _amountController.text.trim();
+
+    if (accountNumber.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Complete KYC to receive your official NylePay account first.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    if (recipientName.isEmpty ||
+        cardNumber.isEmpty ||
+        country.isEmpty ||
+        currency.isEmpty ||
+        amount.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Enter recipient, card, country, currency, and amount.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${_visaRailLabel(_visaRail)} transfer preview ready.'),
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -650,7 +720,7 @@ class _BankSuggestions extends StatelessWidget {
           border: Border.all(color: NyleColors.border),
         ),
         child: const Text(
-          'No supported Flutterwave bank found.',
+          'No supported NylePay bank found.',
           style: TextStyle(
             color: NyleColors.slate,
             fontWeight: FontWeight.w700,
@@ -723,6 +793,105 @@ class _BankSuggestionTile extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _VisaForm extends StatelessWidget {
+  const _VisaForm({
+    required this.rail,
+    required this.profile,
+    required this.recipientNameController,
+    required this.cardNumberController,
+    required this.countryController,
+    required this.currencyController,
+    required this.amountController,
+    required this.onRailChanged,
+    required this.onPreview,
+  });
+
+  final String rail;
+  final UserProfile? profile;
+  final TextEditingController recipientNameController;
+  final TextEditingController cardNumberController;
+  final TextEditingController countryController;
+  final TextEditingController currencyController;
+  final TextEditingController amountController;
+  final ValueChanged<String> onRailChanged;
+  final VoidCallback onPreview;
+
+  @override
+  Widget build(BuildContext context) {
+    return NyleCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Visa Transfers',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 14),
+          _NyleAccountSource(profile: profile),
+          const SizedBox(height: 12),
+          _NyleDropdownField(
+            value: rail,
+            label: 'Send through',
+            icon: Icons.credit_card_outlined,
+            items: const [
+              DropdownMenuItem(value: 'VISA_DIRECT', child: Text('Visa card')),
+              DropdownMenuItem(
+                value: 'GLOBALPAY',
+                child: Text('M-Pesa GlobalPay'),
+              ),
+            ],
+            onChanged: onRailChanged,
+          ),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: recipientNameController,
+            label: 'Recipient name',
+            icon: Icons.person_outline,
+          ),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: cardNumberController,
+            label: rail == 'GLOBALPAY'
+                ? 'GlobalPay Visa card number'
+                : 'Visa card number',
+            icon: Icons.credit_card,
+            keyboardType: TextInputType.number,
+          ),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: countryController,
+            label: 'Recipient country',
+            icon: Icons.public_outlined,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: NyleTextField(
+                  controller: currencyController,
+                  label: 'Currency',
+                  icon: Icons.attach_money,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: NyleTextField(
+                  controller: amountController,
+                  label: 'Amount',
+                  icon: Icons.payments_outlined,
+                  keyboardType: TextInputType.number,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          _PreviewButton(onPressed: onPreview),
+        ],
       ),
     );
   }
@@ -860,6 +1029,10 @@ String _railLabel(String rail) {
 
 String _mobileMoneyLabel(String rail) {
   return rail == 'AIRTEL' ? 'Airtel Money' : 'M-Pesa';
+}
+
+String _visaRailLabel(String rail) {
+  return rail == 'GLOBALPAY' ? 'GlobalPay' : 'Visa';
 }
 
 class _BankOption {

@@ -1,11 +1,17 @@
-﻿part of '../main.dart';
+part of '../main.dart';
 
 const miniApps = [
   MiniApp(
     title: 'Move Money',
-    subtitle: 'Wallet, M-Pesa, Airtel, bank, and PesaLink transfers',
+    subtitle: 'Send from NylePay to supported bank accounts',
     icon: Icons.route_outlined,
     color: NyleColors.blue,
+  ),
+  MiniApp(
+    title: 'Visa',
+    subtitle: 'Send abroad to Visa cards and GlobalPay',
+    icon: Icons.credit_card_outlined,
+    color: Color(0xFF1E40AF),
   ),
   MiniApp(
     title: 'Top Up',
