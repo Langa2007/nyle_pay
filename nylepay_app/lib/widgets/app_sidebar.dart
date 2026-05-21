@@ -1,4 +1,4 @@
-﻿part of '../main.dart';
+part of '../main.dart';
 
 class AppSidebar extends StatelessWidget {
   const AppSidebar({super.key, required this.profile, required this.onLock});
@@ -82,7 +82,7 @@ class AppSidebar extends StatelessWidget {
                       subtitle: Text(app.subtitle),
                       onTap: () {
                         Navigator.of(context).pop();
-                        _openMiniApp(context, app.title);
+                        _openMiniApp(context, app.title, profile: profile);
                       },
                     ),
                   ),
@@ -93,7 +93,7 @@ class AppSidebar extends StatelessWidget {
                     subtitle: const Text('Help, limits, and payment issues'),
                     onTap: () {
                       Navigator.of(context).pop();
-                      _openMiniApp(context, 'Support');
+                      _openMiniApp(context, 'Support', profile: profile);
                     },
                   ),
                 ],

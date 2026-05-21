@@ -1,9 +1,10 @@
 part of '../main.dart';
 
 class MiniAppScreen extends StatefulWidget {
-  const MiniAppScreen({super.key, required this.title});
+  const MiniAppScreen({super.key, required this.title, this.profile});
 
   final String title;
+  final UserProfile? profile;
 
   @override
   State<MiniAppScreen> createState() => _MiniAppScreenState();
@@ -72,7 +73,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
           app.title == 'Pay Local'
               ? _PayLocalForm(
                   rail: _payLocalRail,
-                  sourceController: _sourceController,
+                  profile: widget.profile,
                   destinationController: _destinationController,
                   businessNumberController: _businessNumberController,
                   accountNumberController: _accountNumberController,
@@ -138,13 +139,25 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
 
   void _previewPayLocal() {
     final amount = _amountController.text.trim();
-    final source = _sourceController.text.trim();
+    final accountNumber = widget.profile?.accountNumber.trim() ?? '';
     final hasDestination = _payLocalRail == 'PAYBILL'
         ? _businessNumberController.text.trim().isNotEmpty &&
               _accountNumberController.text.trim().isNotEmpty
         : _destinationController.text.trim().isNotEmpty;
 
-    if (source.isEmpty || amount.isEmpty || !hasDestination) {
+    if (accountNumber.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Complete KYC to receive your official NylePay account first.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    if (amount.isEmpty || !hasDestination) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Fill in the payment details first.'),
@@ -238,7 +251,7 @@ class _GenericMiniAppForm extends StatelessWidget {
 class _PayLocalForm extends StatelessWidget {
   const _PayLocalForm({
     required this.rail,
-    required this.sourceController,
+    required this.profile,
     required this.destinationController,
     required this.businessNumberController,
     required this.accountNumberController,
@@ -248,7 +261,7 @@ class _PayLocalForm extends StatelessWidget {
   });
 
   final String rail;
-  final TextEditingController sourceController;
+  final UserProfile? profile;
   final TextEditingController destinationController;
   final TextEditingController businessNumberController;
   final TextEditingController accountNumberController;
@@ -268,9 +281,11 @@ class _PayLocalForm extends StatelessWidget {
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 14),
+          _NyleAccountSource(profile: profile),
+          const SizedBox(height: 12),
           _NyleDropdownField(
             value: rail,
-            label: 'Pay from',
+            label: 'Pay to',
             icon: Icons.local_atm_outlined,
             items: const [
               DropdownMenuItem(value: 'PAYBILL', child: Text('M-Pesa Paybill')),
@@ -285,13 +300,6 @@ class _PayLocalForm extends StatelessWidget {
               ),
             ],
             onChanged: onRailChanged,
-          ),
-          const SizedBox(height: 12),
-          NyleTextField(
-            controller: sourceController,
-            label: 'Source account or phone',
-            icon: Icons.phone_iphone,
-            keyboardType: TextInputType.phone,
           ),
           const SizedBox(height: 12),
           if (isPaybill) ...[
@@ -344,6 +352,63 @@ class _PayLocalForm extends StatelessWidget {
       'SEND_MONEY' => Icons.person_outline,
       _ => Icons.outbox_outlined,
     };
+  }
+}
+
+class _NyleAccountSource extends StatelessWidget {
+  const _NyleAccountSource({required this.profile});
+
+  final UserProfile? profile;
+
+  @override
+  Widget build(BuildContext context) {
+    final accountNumber = profile?.accountNumber.trim() ?? '';
+    final displayValue = accountNumber.isEmpty
+        ? 'Official account pending KYC'
+        : accountNumber;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: NyleColors.field,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: NyleColors.border),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.account_balance_wallet_outlined,
+            color: NyleColors.blue,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Pay from NylePay account',
+                  style: TextStyle(
+                    color: NyleColors.slate,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  displayValue,
+                  style: const TextStyle(
+                    color: NyleColors.ink,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

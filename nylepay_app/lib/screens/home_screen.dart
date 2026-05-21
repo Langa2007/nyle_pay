@@ -1,4 +1,4 @@
-﻿part of '../main.dart';
+part of '../main.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key, required this.profile});
@@ -22,11 +22,11 @@ class HomeScreen extends StatelessWidget {
         const SizedBox(height: 18),
         BalanceCard(profile: profile),
         const SizedBox(height: 16),
-        const QuickActions(),
+        QuickActions(profile: profile),
         const SizedBox(height: 18),
         const SectionTitle(title: 'Mini apps', action: 'All in menu'),
         const SizedBox(height: 10),
-        MiniAppGrid(apps: miniApps.take(6).toList()),
+        MiniAppGrid(apps: miniApps.take(6).toList(), profile: profile),
         const SizedBox(height: 18),
         const SectionTitle(title: 'Transfer in progress', action: 'Track'),
         const SizedBox(height: 10),
@@ -147,7 +147,9 @@ class _BalanceMeta extends StatelessWidget {
 }
 
 class QuickActions extends StatelessWidget {
-  const QuickActions({super.key});
+  const QuickActions({super.key, required this.profile});
+
+  final UserProfile profile;
 
   @override
   Widget build(BuildContext context) {
@@ -169,7 +171,11 @@ class QuickActions extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(12),
-                  onTap: () => _openMiniApp(context, action.label),
+                  onTap: () => _openMiniApp(
+                    context,
+                    action.label == 'Pay' ? 'Pay Local' : action.label,
+                    profile: profile,
+                  ),
                   child: Container(
                     height: 86,
                     padding: const EdgeInsets.all(10),
@@ -202,9 +208,10 @@ class QuickActions extends StatelessWidget {
 }
 
 class MiniAppGrid extends StatelessWidget {
-  const MiniAppGrid({super.key, required this.apps});
+  const MiniAppGrid({super.key, required this.apps, required this.profile});
 
   final List<MiniApp> apps;
+  final UserProfile profile;
 
   @override
   Widget build(BuildContext context) {
@@ -223,7 +230,7 @@ class MiniAppGrid extends StatelessWidget {
           ),
           itemBuilder: (context, index) {
             final app = apps[index];
-            return MiniAppCard(app: app);
+            return MiniAppCard(app: app, profile: profile);
           },
         );
       },
@@ -232,15 +239,16 @@ class MiniAppGrid extends StatelessWidget {
 }
 
 class MiniAppCard extends StatelessWidget {
-  const MiniAppCard({super.key, required this.app});
+  const MiniAppCard({super.key, required this.app, required this.profile});
 
   final MiniApp app;
+  final UserProfile profile;
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
       borderRadius: BorderRadius.circular(12),
-      onTap: () => _openMiniApp(context, app.title),
+      onTap: () => _openMiniApp(context, app.title, profile: profile),
       child: Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(

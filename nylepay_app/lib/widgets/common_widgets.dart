@@ -1,4 +1,4 @@
-﻿part of '../main.dart';
+part of '../main.dart';
 
 class ProfileRow extends StatelessWidget {
   const ProfileRow({
@@ -477,8 +477,10 @@ class SectionTitle extends StatelessWidget {
   }
 }
 
-void _openMiniApp(BuildContext context, String title) {
-  Navigator.of(
-    context,
-  ).push(MaterialPageRoute<void>(builder: (_) => MiniAppScreen(title: title)));
+void _openMiniApp(BuildContext context, String title, {UserProfile? profile}) {
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => MiniAppScreen(title: title, profile: profile),
+    ),
+  );
 }
