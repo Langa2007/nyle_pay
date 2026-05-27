@@ -46,6 +46,8 @@ public class SecurityConfig {
                         .requestMatchers(
                                 "/api/auth/**",
                                 "/api/sandbox/**",        // Sandbox health & diagnostics (no auth)
+                                "/api/routes/quote",      // Public cost preview, no money movement
+                                "/api/routes/capabilities",
                                 "/api/payments/webhook/**",
                                 "/api/card/webhook/**",   // Paystack + Stripe card webhooks (HMAC-verified)
                                 "/api/kyc/webhook",       // Smile Identity KYC result callbacks
@@ -70,11 +72,12 @@ public class SecurityConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(Arrays.asList(
-                "http://localhost:5173",
-                "http://127.0.0.1:5173",
                 "https://nyle-pay.vercel.app",
                 "https://nyle-pay.onrender.com",
                 "https://nylepay.com"));
+        configuration.setAllowedOriginPatterns(Arrays.asList(
+                "http://localhost:*",
+                "http://127.0.0.1:*"));
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(Arrays.asList("*"));
         configuration.setAllowCredentials(true);

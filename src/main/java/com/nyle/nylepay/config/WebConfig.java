@@ -22,6 +22,7 @@ public class WebConfig {
             public void addCorsMappings(CorsRegistry registry) {
                 registry.addMapping("/api/**")
                     .allowedOrigins(allowedOrigins)
+                    .allowedOriginPatterns("http://localhost:*", "http://127.0.0.1:*")
                     .allowedMethods(allowedMethods)
                     .allowedHeaders("*")
                     .allowCredentials(true)
