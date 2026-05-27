@@ -36,8 +36,11 @@ public class MerchantAuthFilter extends OncePerRequestFilter {
 
         boolean merchantApi = path.startsWith("/api/v1/merchant");
         boolean routeApi = path.startsWith("/api/routes");
+        boolean publicRouteApi = path.equals("/api/routes/quote")
+                || path.equals("/api/routes/capabilities")
+                || "OPTIONS".equalsIgnoreCase(request.getMethod());
 
-        if (!merchantApi && !routeApi) {
+        if (publicRouteApi || (!merchantApi && !routeApi)) {
             filterChain.doFilter(request, response);
             return;
         }

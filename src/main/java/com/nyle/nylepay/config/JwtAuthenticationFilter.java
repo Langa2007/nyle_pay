@@ -32,6 +32,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
+        String path = request.getRequestURI();
+        if (isPublicRequest(request.getMethod(), path)) {
+            filterChain.doFilter(request, response);
+            return;
+        }
         
         final String authHeader = request.getHeader("Authorization");
         final String jwt;
@@ -59,6 +64,25 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             }
         }
         filterChain.doFilter(request, response);
+    }
+
+    private boolean isPublicRequest(String method, String path) {
+        return "OPTIONS".equalsIgnoreCase(method)
+                || path.equals("/api/routes/quote")
+                || path.equals("/api/routes/capabilities")
+                || path.startsWith("/api/auth/")
+                || path.startsWith("/api/sandbox/")
+                || path.startsWith("/api/payments/webhook/")
+                || path.startsWith("/api/card/webhook/")
+                || path.equals("/api/kyc/webhook")
+                || path.startsWith("/api/merchant/pay/")
+                || path.startsWith("/checkout/")
+                || path.startsWith("/swagger-ui/")
+                || path.startsWith("/api-docs/")
+                || path.startsWith("/v3/api-docs/")
+                || path.startsWith("/css/")
+                || path.startsWith("/js/")
+                || path.startsWith("/images/");
     }
 }
     

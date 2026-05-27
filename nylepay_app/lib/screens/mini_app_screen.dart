@@ -323,7 +323,22 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         _feeQuote = _FeeQuote.fromJson(result);
         _feeLoading = false;
       });
-    } catch (_) {
+    } on NyleApiException catch (error) {
+      debugPrint(
+        'Fee quote failed status=${error.statusCode} route=${route.sourceRail}_TO_${route.destinationRail} amount=$amount message=${error.message}',
+      );
+      if (!mounted || requestId != _feeRequestId) return;
+      setState(() {
+        _feeQuote = null;
+        _feeLoading = false;
+        _feeError = error.statusCode == 403
+            ? 'Fee preview is blocked by the server. Please try again after backend redeploy.'
+            : 'Fee preview is not available right now.';
+      });
+    } catch (error) {
+      debugPrint(
+        'Fee quote failed route=${route.sourceRail}_TO_${route.destinationRail} amount=$amount error=$error',
+      );
       if (!mounted || requestId != _feeRequestId) return;
       setState(() {
         _feeQuote = null;

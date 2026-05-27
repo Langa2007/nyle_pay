@@ -250,8 +250,16 @@ class NyleApiClient {
         response.statusCode < 300 &&
         body['success'] == true;
     if (!ok) {
+      final url = response.request?.url.toString() ?? 'unknown URL';
+      final preview = response.body.length > 600
+          ? '${response.body.substring(0, 600)}...'
+          : response.body;
+      debugPrint(
+        'Nyle API error ${response.statusCode} $url response=$preview',
+      );
       throw NyleApiException(
         (body['message'] as String?) ?? 'Request failed. Please try again.',
+        statusCode: response.statusCode,
       );
     }
     return body;
@@ -288,7 +296,8 @@ class ApiSession {
 }
 
 class NyleApiException implements Exception {
-  const NyleApiException(this.message);
+  const NyleApiException(this.message, {this.statusCode});
 
   final String message;
+  final int? statusCode;
 }

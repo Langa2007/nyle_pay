@@ -9,6 +9,9 @@ import com.nyle.nylepay.services.TransactionService;
 import com.nyle.nylepay.services.routing.RouteExecutionService;
 import com.nyle.nylepay.services.routing.RouteQuoteService;
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -18,6 +21,8 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/routes")
 public class RouteController {
+
+    private static final Logger log = LoggerFactory.getLogger(RouteController.class);
 
     private final RouteQuoteService routeQuoteService;
     private final RouteExecutionService routeExecutionService;
@@ -35,10 +40,27 @@ public class RouteController {
     }
 
     @PostMapping("/quote")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> quote(@Valid @RequestBody RouteRequest request) {
+    public ResponseEntity<ApiResponse<Map<String, Object>>> quote(
+            @Valid @RequestBody RouteRequest request,
+            HttpServletRequest httpRequest) {
         try {
-            return ResponseEntity.ok(ApiResponse.success("Route quote generated", routeQuoteService.quote(request)));
+            Map<String, Object> quote = routeQuoteService.quote(request);
+            log.info("Route quote generated: origin={} route={}_TO_{} amount={} {} fee={} policy={}",
+                    httpRequest.getHeader("Origin"),
+                    quote.get("sourceRail"),
+                    quote.get("destinationRail"),
+                    quote.get("amountIn"),
+                    quote.get("sourceAsset"),
+                    quote.get("totalFee"),
+                    quote.get("feePolicy"));
+            return ResponseEntity.ok(ApiResponse.success("Route quote generated", quote));
         } catch (Exception e) {
+            log.warn("Route quote failed: origin={} sourceRail={} destinationRail={} amount={} message={}",
+                    httpRequest.getHeader("Origin"),
+                    request.getSourceRail(),
+                    request.getDestinationRail(),
+                    request.getAmount(),
+                    e.getMessage());
             return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
         }
     }
