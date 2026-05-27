@@ -37,9 +37,12 @@ public class RouteQuoteService {
         // Live rate from FxRateService (Redis-backed, auto-refreshed every 5 min)
         BigDecimal fxRate        = fxRateService.getRate(sourceAsset, destinationAsset);
         BigDecimal destinationAmount = request.getAmount().multiply(fxRate).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal nylePayFee    = feePolicy.calculate(sourceRail, destinationRail, destinationAmount);
-        BigDecimal networkFee    = estimateNetworkFee(sourceRail, destinationRail, destinationAsset);
-        BigDecimal netAmount     = destinationAmount.subtract(nylePayFee).subtract(networkFee);
+        RouteFeePolicy.FeeBreakdown fee = feePolicy.quote(
+                sourceRail, destinationRail, destinationAmount, destinationAsset);
+        BigDecimal nylePayFee    = fee.customerFee();
+        BigDecimal providerCostEstimate = estimateNetworkFee(sourceRail, destinationRail, destinationAsset);
+        BigDecimal networkFee    = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal netAmount     = destinationAmount;
         if (netAmount.compareTo(BigDecimal.ZERO) < 0) {
             netAmount = BigDecimal.ZERO;
         }
@@ -55,8 +58,16 @@ public class RouteQuoteService {
         quote.put("fxRate",            fxRate);
         quote.put("grossAmountOut",    destinationAmount);
         quote.put("nylePayFee",        nylePayFee);
+        quote.put("baseFee",           fee.baseFee());
+        quote.put("exciseDuty",        fee.exciseDuty());
+        quote.put("vat",               fee.vat());
+        quote.put("totalFee",          fee.customerFee());
+        quote.put("totalDebit",        fee.totalDebit());
+        quote.put("feePolicy",         fee.policy());
+        quote.put("feeBreakdown",      fee.asMap());
         quote.put("feePercent",        feePolicy.getPercent(sourceRail, destinationRail, null));
         quote.put("networkFeeEstimate",networkFee);
+        quote.put("providerCostEstimate",providerCostEstimate);
         quote.put("netAmountOut",      netAmount);
         quote.put("estimatedSpeed",    estimateSpeed(sourceRail, destinationRail));
         quote.put("settlementMode",    settlementMode(sourceRail, destinationRail));
@@ -78,7 +89,7 @@ public class RouteQuoteService {
 
         List<String> supportedRails = List.of(
                 "NYLEPAY_WALLET", "MPESA", "AIRTEL_MONEY", "PESALINK", "BANK",
-                "CARD", "ONCHAIN", "CEX", "PAYPAL", "TILL", "PAYBILL", "POCHI", "MERCHANT");
+                "CARD", "VISA", "GLOBALPAY", "ONCHAIN", "CEX", "PAYPAL", "TILL", "PAYBILL", "POCHI", "MERCHANT");
         if (!supportedRails.contains(sourceRail)) {
             throw new IllegalArgumentException("Unsupported sourceRail: " + sourceRail);
         }

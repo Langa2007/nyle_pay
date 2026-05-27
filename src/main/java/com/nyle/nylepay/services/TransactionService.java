@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nyle.nylepay.models.CheckoutSession;
 import com.nyle.nylepay.repositories.CheckoutSessionRepository;
 import com.nyle.nylepay.services.merchant.SettlementService;
+import com.nyle.nylepay.services.routing.RouteFeePolicy;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -81,6 +82,7 @@ public class TransactionService {
     private final BankTransferService bankTransferService;
     private final CheckoutSessionRepository checkoutSessionRepository;
     private final SettlementService settlementService;
+    private final RouteFeePolicy feePolicy;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public TransactionService(TransactionRepository transactionRepository,
@@ -90,7 +92,8 @@ public class TransactionService {
             EmailService emailService,
             BankTransferService bankTransferService,
             CheckoutSessionRepository checkoutSessionRepository,
-            SettlementService settlementService) {
+            SettlementService settlementService,
+            RouteFeePolicy feePolicy) {
         this.transactionRepository = transactionRepository;
         this.userRepository = userRepository;
         this.walletService = walletService;
@@ -99,6 +102,7 @@ public class TransactionService {
         this.bankTransferService = bankTransferService;
         this.checkoutSessionRepository = checkoutSessionRepository;
         this.settlementService = settlementService;
+        this.feePolicy = feePolicy;
     }
 
     @Transactional
@@ -146,7 +150,8 @@ public class TransactionService {
             throw new RuntimeException("Minimum withdrawal amount is " + minimumWithdrawal + " " + currency);
         }
 
-        BigDecimal fee = calculateWithdrawalFee(amount, currency, provider);
+        RouteFeePolicy.FeeBreakdown feeBreakdown = feePolicy.quote("NYLEPAY_WALLET", provider, amount, currency);
+        BigDecimal fee = feeBreakdown.customerFee();
         BigDecimal totalDeduction = amount.add(fee);
 
         if (currentBalance.compareTo(totalDeduction) < 0) {
@@ -178,7 +183,7 @@ public class TransactionService {
                 transaction.setExternalId(conversationId);
                 Map<String, Object> metadata = new HashMap<>();
                 metadata.put("destination", destination);
-                metadata.put("fee", fee);
+                metadata.putAll(feeMetadata(feeBreakdown));
                 metadata.put("requestedAmount", amount);
                 metadata.put("totalDeduction", totalDeduction);
                 metadata.put("originatorConversationId", mpesaResult.get("OriginatorConversationID"));
@@ -213,7 +218,7 @@ public class TransactionService {
                 metadata.put("bankCode", bankCode);
                 metadata.put("country", country);
                 metadata.put("accountName", accountName);
-                metadata.put("fee", fee);
+                metadata.putAll(feeMetadata(feeBreakdown));
                 metadata.put("requestedAmount", amount);
                 metadata.put("totalDeduction", totalDeduction);
                 if (providerTransferId != null) {
@@ -227,6 +232,13 @@ public class TransactionService {
                 walletService.addBalance(userId, currency, totalDeduction);
                 throw new RuntimeException("Bank withdrawal failed: " + e.getMessage(), e);
             }
+        } else {
+            Map<String, Object> metadata = new HashMap<>();
+            metadata.put("destination", destination);
+            metadata.putAll(feeMetadata(feeBreakdown));
+            metadata.put("requestedAmount", amount);
+            metadata.put("totalDeduction", totalDeduction);
+            transaction.setMetadata(writeMetadata(metadata));
         }
 
         return transactionRepository.save(transaction);
@@ -291,7 +303,9 @@ public class TransactionService {
             throw new RuntimeException("Insufficient balance");
         }
 
-        BigDecimal fee = calculateTransferFee(amount, currency);
+        RouteFeePolicy.FeeBreakdown feeBreakdown = feePolicy.quote(
+                "NYLEPAY_WALLET", "NYLEPAY_WALLET", amount, currency);
+        BigDecimal fee = feeBreakdown.customerFee();
         BigDecimal totalDeduction = amount.add(fee);
 
         if (senderBalance.compareTo(totalDeduction) < 0) {
@@ -318,6 +332,7 @@ public class TransactionService {
         senderMetadata.put("recipientIdentifier", toIdentifier);
         senderMetadata.put("description", description);
         senderMetadata.put("reversalStatus", "NONE");
+        senderMetadata.putAll(feeMetadata(feeBreakdown));
         senderTransaction.setMetadata(writeMetadata(senderMetadata));
         Transaction savedSenderTransaction = transactionRepository.save(senderTransaction);
 
@@ -1020,62 +1035,11 @@ public class TransactionService {
     }
 
     private BigDecimal calculateWithdrawalFee(BigDecimal amount, String currency, String provider) {
-        BigDecimal fee = BigDecimal.ZERO;
-
-        if ("MPESA".equalsIgnoreCase(provider)) {
-            if (amount.compareTo(BigDecimal.valueOf(1000)) <= 0) {
-                fee = BigDecimal.valueOf(27);
-            } else if (amount.compareTo(BigDecimal.valueOf(2500)) <= 0) {
-                fee = BigDecimal.valueOf(33);
-            } else if (amount.compareTo(BigDecimal.valueOf(5000)) <= 0) {
-                fee = BigDecimal.valueOf(55);
-            } else if (amount.compareTo(BigDecimal.valueOf(15000)) <= 0) {
-                fee = BigDecimal.valueOf(60);
-            } else if (amount.compareTo(BigDecimal.valueOf(25000)) <= 0) {
-                fee = BigDecimal.valueOf(75);
-            } else if (amount.compareTo(BigDecimal.valueOf(35000)) <= 0) {
-                fee = BigDecimal.valueOf(85);
-            } else if (amount.compareTo(BigDecimal.valueOf(50000)) <= 0) {
-                fee = BigDecimal.valueOf(95);
-            } else if (amount.compareTo(BigDecimal.valueOf(150000)) <= 0) {
-                fee = BigDecimal.valueOf(100);
-            } else {
-                fee = BigDecimal.valueOf(195);
-            }
-        } else if ("BANK".equalsIgnoreCase(provider)) {
-            fee = amount.multiply(BigDecimal.valueOf(0.01));
-            BigDecimal minimumFee = "USD".equals(currency) ? BigDecimal.valueOf(5) : BigDecimal.valueOf(500);
-            if (fee.compareTo(minimumFee) < 0) {
-                fee = minimumFee;
-            }
-            BigDecimal maximumFee = "USD".equals(currency) ? BigDecimal.valueOf(50) : BigDecimal.valueOf(5000);
-            if (fee.compareTo(maximumFee) > 0) {
-                fee = maximumFee;
-            }
-        } else if ("CRYPTO".equalsIgnoreCase(provider)) {
-            BigDecimal networkFee = "ETH".equals(currency) ? BigDecimal.valueOf(0.0005) : BigDecimal.valueOf(0.00005);
-            BigDecimal serviceFee = amount.multiply(BigDecimal.valueOf(0.005));
-            fee = networkFee.add(serviceFee);
-        }
-
-        return fee;
+        return feePolicy.quote("NYLEPAY_WALLET", provider, amount, currency).customerFee();
     }
 
     private BigDecimal calculateTransferFee(BigDecimal amount, String currency) {
-        BigDecimal fee = amount.multiply(BigDecimal.valueOf(0.005));
-        BigDecimal minimumFee = "USD".equals(currency) ? BigDecimal.valueOf(0.01) : BigDecimal.valueOf(1);
-
-        if (fee.compareTo(minimumFee) < 0) {
-            return minimumFee;
-        }
-
-        BigDecimal maximumFee = "USD".equals(currency) ? BigDecimal.valueOf(10) : BigDecimal.valueOf(1000);
-
-        if (fee.compareTo(maximumFee) > 0) {
-            return maximumFee;
-        }
-
-        return fee;
+        return feePolicy.quote("NYLEPAY_WALLET", "NYLEPAY_WALLET", amount, currency).customerFee();
     }
 
     private BigDecimal getExchangeRate(String fromCurrency, String toCurrency) {
@@ -1308,6 +1272,28 @@ public class TransactionService {
         transactionRepository.save(feeTransaction);
     }
 
+    private Map<String, Object> feeMetadata(RouteFeePolicy.FeeBreakdown feeBreakdown) {
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("fee", feeBreakdown.customerFee());
+        metadata.put("baseFee", feeBreakdown.baseFee());
+        metadata.put("exciseDuty", feeBreakdown.exciseDuty());
+        metadata.put("vat", feeBreakdown.vat());
+        metadata.put("feePolicy", feeBreakdown.policy());
+        metadata.put("feeTaxable", feeBreakdown.taxable());
+        return metadata;
+    }
+
+    private String localPaymentDestinationRail(String paymentType) {
+        String normalized = paymentType == null ? "" : paymentType.trim().toUpperCase();
+        return switch (normalized) {
+            case "TILL" -> "TILL";
+            case "PAYBILL" -> "PAYBILL";
+            case "POCHI" -> "POCHI";
+            case "SEND", "SEND_MONEY" -> "MPESA";
+            default -> normalized;
+        };
+    }
+
     private void notifyUser(Transaction transaction) {
         User user = userRepository.findById(transaction.getUserId()).orElse(null);
         if (user != null) {
@@ -1519,9 +1505,21 @@ public class TransactionService {
             externalId = "LOCAL_" + paymentType + "_" + userId + "_" + System.currentTimeMillis();
         }
 
+        RouteFeePolicy.FeeBreakdown feeBreakdown = feePolicy.quote(
+                "NYLEPAY_WALLET", localPaymentDestinationRail(paymentType), amount, "KSH");
+        BigDecimal totalDeduction = amount.add(feeBreakdown.customerFee());
+        BigDecimal balance = walletService.getBalance(userId, "KSH");
+        if (balance.compareTo(totalDeduction) < 0) {
+            throw new RuntimeException("Insufficient KSH balance to cover payment and fee");
+        }
+        walletService.subtractBalance(userId, "KSH", totalDeduction);
+
         Map<String, Object> metadata = new HashMap<>();
         metadata.put("paymentType", paymentType);
         metadata.put("destination", destination);
+        metadata.put("requestedAmount", amount);
+        metadata.put("totalDeduction", totalDeduction);
+        metadata.putAll(feeMetadata(feeBreakdown));
         if (accountRef != null)
             metadata.put("accountReference", accountRef);
         if (mpesaResponse != null)

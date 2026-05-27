@@ -9,6 +9,7 @@ import com.nyle.nylepay.services.kyc.KycService;
 import com.nyle.nylepay.services.AntiFraudService;
 import com.nyle.nylepay.services.AuditLogService;
 import com.nyle.nylepay.services.UserService;
+import com.nyle.nylepay.services.routing.RouteFeePolicy;
 import com.nyle.nylepay.models.User;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -45,6 +46,7 @@ public class LocalPaymentController {
     private final AntiFraudService antiFraudService;
     private final AuditLogService auditLogService;
     private final UserService userService;
+    private final RouteFeePolicy feePolicy;
 
     public LocalPaymentController(MpesaService mpesaService,
             TransactionService transactionService,
@@ -52,7 +54,8 @@ public class LocalPaymentController {
             KycService kycService,
             AntiFraudService antiFraudService,
             AuditLogService auditLogService,
-            UserService userService) {
+            UserService userService,
+            RouteFeePolicy feePolicy) {
         this.mpesaService = mpesaService;
         this.transactionService = transactionService;
         this.walletService = walletService;
@@ -60,6 +63,7 @@ public class LocalPaymentController {
         this.antiFraudService = antiFraudService;
         this.auditLogService = auditLogService;
         this.userService = userService;
+        this.feePolicy = feePolicy;
     }
 
     /**
@@ -77,8 +81,6 @@ public class LocalPaymentController {
                 return ResponseEntity.badRequest()
                         .body(ApiResponse.error("tillNumber is required for Till payments"));
             }
-
-            walletService.deductBalance(request.getUserId(), "KSH", request.getAmount());
 
             Map<String, Object> mpesaResponse = mpesaService.payToTill(
                     request.getTillNumber(),
@@ -130,8 +132,6 @@ public class LocalPaymentController {
                 return ResponseEntity.badRequest()
                         .body(ApiResponse.error("paybillNumber is required for Paybill payments"));
             }
-
-            walletService.deductBalance(request.getUserId(), "KSH", request.getAmount());
 
             Map<String, Object> mpesaResponse = mpesaService.payToPaybill(
                     request.getPaybillNumber(),
@@ -187,8 +187,6 @@ public class LocalPaymentController {
                         .body(ApiResponse.error("recipientPhone is required for Pochi payments"));
             }
 
-            walletService.deductBalance(request.getUserId(), "KSH", request.getAmount());
-
             Map<String, Object> mpesaResponse = mpesaService.payToPochi(
                     request.getRecipientPhone(),
                     request.getAmount(),
@@ -242,8 +240,6 @@ public class LocalPaymentController {
 
             String normalizedPhone = mpesaService.normalizePhoneNumber(request.getRecipientPhone());
 
-            walletService.deductBalance(request.getUserId(), "KSH", request.getAmount());
-
             Map<String, Object> mpesaResponse = mpesaService.initiateB2C(
                     normalizedPhone,
                     request.getAmount(),
@@ -295,10 +291,12 @@ public class LocalPaymentController {
                             "Complete KYC at /api/kyc/submit to increase your limits.");
         }
 
+        RouteFeePolicy.FeeBreakdown fee = feePolicy.quote(
+                "NYLEPAY_WALLET", localPaymentDestinationRail(paymentType), amount, "KSH");
         BigDecimal balance = walletService.getBalance(userId, "KSH");
-        if (balance.compareTo(amount) < 0) {
+        if (balance.compareTo(fee.totalDebit()) < 0) {
             throw new RuntimeException(
-                    "Insufficient KSH balance. Available: " + balance + ", Required: " + amount);
+                    "Insufficient KSH balance. Available: " + balance + ", Required: " + fee.totalDebit());
         }
 
         if (amount.compareTo(BigDecimal.ONE) < 0) {
@@ -310,6 +308,18 @@ public class LocalPaymentController {
             throw new RuntimeException("Maximum single payment amount is KES 999,999");
         }
 
-        log.info("Local payment validated: userId={} type={} amount={}", userId, paymentType, amount);
+        log.info("Local payment validated: userId={} type={} amount={} fee={}",
+                userId, paymentType, amount, fee.customerFee());
+    }
+
+    private String localPaymentDestinationRail(String paymentType) {
+        String normalized = paymentType == null ? "" : paymentType.trim().toUpperCase();
+        return switch (normalized) {
+            case "TILL" -> "TILL";
+            case "PAYBILL" -> "PAYBILL";
+            case "POCHI" -> "POCHI";
+            case "SEND", "SEND_MONEY" -> "MPESA";
+            default -> normalized;
+        };
     }
 }

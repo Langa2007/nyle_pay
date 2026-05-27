@@ -62,7 +62,7 @@ public class RouteController {
         return ResponseEntity.ok(ApiResponse.success("Kenya-first routing capabilities", Map.of(
                 "country", "KE",
                 "sourceRails", java.util.List.of("NYLEPAY_WALLET", "MPESA", "AIRTEL_MONEY", "PESALINK", "BANK", "CARD", "PAYPAL", "ONCHAIN", "CEX"),
-                "destinationRails", java.util.List.of("NYLEPAY_WALLET", "MPESA", "AIRTEL_MONEY", "PESALINK", "BANK", "PAYPAL", "TILL", "PAYBILL", "POCHI", "ONCHAIN", "MERCHANT"),
+                "destinationRails", java.util.List.of("NYLEPAY_WALLET", "MPESA", "AIRTEL_MONEY", "PESALINK", "BANK", "VISA", "GLOBALPAY", "PAYPAL", "TILL", "PAYBILL", "POCHI", "ONCHAIN", "MERCHANT"),
                 "assets", java.util.List.of("KSH", "USD", "USDT", "USDC", "DAI", "ETH", "BTC"),
                 "exampleRoutes", java.util.List.of("MPESA_TO_PESALINK", "AIRTEL_MONEY_TO_NYLEPAY_WALLET", "NYLEPAY_WALLET_TO_AIRTEL_MONEY", "USDT_TO_AIRTEL_MONEY", "PAYPAL_TO_NYLEPAY_WALLET"),
                 "accountNumberFormat", "NPYXXXXXXXX",

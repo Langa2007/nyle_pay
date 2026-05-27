@@ -4,6 +4,7 @@ import com.nyle.nylepay.models.Transaction;
 import com.nyle.nylepay.models.User;
 import com.nyle.nylepay.repositories.TransactionRepository;
 import com.nyle.nylepay.repositories.UserRepository;
+import com.nyle.nylepay.services.routing.RouteFeePolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -49,6 +50,9 @@ class TransactionServiceMpesaTest {
 
     @Mock
     private BankTransferService bankTransferService;
+
+    @Mock
+    private RouteFeePolicy feePolicy;
 
     @InjectMocks
     private TransactionService transactionService;
