@@ -19,6 +19,11 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
   _BankOption? _selectedBank;
   bool _updatingBankText = false;
   bool _busy = false;
+  bool _feeLoading = false;
+  _FeeQuote? _feeQuote;
+  String? _feeError;
+  Timer? _feeDebounce;
+  int _feeRequestId = 0;
   final _sourceController = TextEditingController();
   final _destinationController = TextEditingController();
   final _topUpPhoneController = TextEditingController();
@@ -35,6 +40,8 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
   @override
   void initState() {
     super.initState();
+    _amountController.addListener(_scheduleFeeQuote);
+    _currencyController.addListener(_scheduleFeeQuote);
     _bankSearchController.addListener(() {
       if (!mounted || _updatingBankText) return;
       setState(() {
@@ -48,6 +55,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
 
   @override
   void dispose() {
+    _feeDebounce?.cancel();
     _sourceController.dispose();
     _destinationController.dispose();
     _topUpPhoneController.dispose();
@@ -113,6 +121,9 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   businessNumberController: _businessNumberController,
                   accountNumberController: _accountNumberController,
                   amountController: _amountController,
+                  feeQuote: _feeQuote,
+                  feeLoading: _feeLoading,
+                  feeError: _feeError,
                   onRailChanged: (value) {
                     setState(() {
                       _payLocalRail = value;
@@ -120,6 +131,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                       _businessNumberController.clear();
                       _accountNumberController.clear();
                     });
+                    _scheduleFeeQuote();
                   },
                   onPreview: _submitPayLocal,
                 )
@@ -133,6 +145,9 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   bankAccountController: _bankAccountController,
                   amountController: _amountController,
                   selectedBank: _selectedBank,
+                  feeQuote: _feeQuote,
+                  feeLoading: _feeLoading,
+                  feeError: _feeError,
                   onRailChanged: (value) {
                     setState(() {
                       _topUpRail = value;
@@ -141,6 +156,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                       _bankAccountController.clear();
                       _selectedBank = null;
                     });
+                    _scheduleFeeQuote();
                   },
                   onBankSelected: (bank) {
                     setState(() {
@@ -161,11 +177,15 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   profile: widget.profile,
                   destinationController: _destinationController,
                   amountController: _amountController,
+                  feeQuote: _feeQuote,
+                  feeLoading: _feeLoading,
+                  feeError: _feeError,
                   onRailChanged: (value) {
                     setState(() {
                       _sendRail = value;
                       _destinationController.clear();
                     });
+                    _scheduleFeeQuote();
                   },
                   onPreview: _submitSendMobileMoney,
                 )
@@ -176,6 +196,9 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   bankAccountController: _bankAccountController,
                   amountController: _amountController,
                   selectedBank: _selectedBank,
+                  feeQuote: _feeQuote,
+                  feeLoading: _feeLoading,
+                  feeError: _feeError,
                   onBankSelected: (bank) {
                     setState(() {
                       _selectedBank = bank;
@@ -186,6 +209,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                       offset: bank.name.length,
                     );
                     _updatingBankText = false;
+                    _scheduleFeeQuote();
                   },
                   onPreview: _submitMoveMoneyToBank,
                 )
@@ -198,11 +222,15 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   countryController: _countryController,
                   currencyController: _currencyController,
                   amountController: _amountController,
+                  feeQuote: _feeQuote,
+                  feeLoading: _feeLoading,
+                  feeError: _feeError,
                   onRailChanged: (value) {
                     setState(() {
                       _visaRail = value;
                       _cardNumberController.clear();
                     });
+                    _scheduleFeeQuote();
                   },
                   onPreview: _submitVisaTransfer,
                 )
@@ -253,6 +281,97 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  void _scheduleFeeQuote() {
+    _feeDebounce?.cancel();
+    _feeDebounce = Timer(const Duration(milliseconds: 450), _refreshFeeQuote);
+  }
+
+  Future<void> _refreshFeeQuote() async {
+    final route = _feeRoute();
+    final amount = _amountController.text.trim();
+    final token = widget.profile?.token ?? '';
+    final requestId = ++_feeRequestId;
+
+    if (route == null || amount.isEmpty || !_isAmountAtLeast(amount, 1)) {
+      if (!mounted) return;
+      setState(() {
+        _feeQuote = null;
+        _feeError = null;
+        _feeLoading = false;
+      });
+      return;
+    }
+
+    setState(() {
+      _feeLoading = true;
+      _feeError = null;
+    });
+
+    try {
+      final result = await _api.quoteRoute(
+        token: token,
+        sourceRail: route.sourceRail,
+        destinationRail: route.destinationRail,
+        sourceAsset: route.sourceAsset,
+        destinationAsset: route.destinationAsset,
+        amount: amount,
+      );
+      if (!mounted || requestId != _feeRequestId) return;
+      setState(() {
+        _feeQuote = _FeeQuote.fromJson(result);
+        _feeLoading = false;
+      });
+    } catch (_) {
+      if (!mounted || requestId != _feeRequestId) return;
+      setState(() {
+        _feeQuote = null;
+        _feeLoading = false;
+        _feeError = 'Fee preview is not available right now.';
+      });
+    }
+  }
+
+  _FeeRoute? _feeRoute() {
+    return switch (widget.title) {
+      'Top Up' => _FeeRoute(
+        sourceRail: _topUpRail == 'AIRTEL' ? 'AIRTEL_MONEY' : _topUpRail,
+        destinationRail: 'NYLEPAY_WALLET',
+      ),
+      'Send' => _FeeRoute(
+        sourceRail: 'NYLEPAY_WALLET',
+        destinationRail: _sendRail == 'AIRTEL' ? 'AIRTEL_MONEY' : 'MPESA',
+      ),
+      'Move Money' => const _FeeRoute(
+        sourceRail: 'NYLEPAY_WALLET',
+        destinationRail: 'BANK',
+      ),
+      'Pay Local' => _FeeRoute(
+        sourceRail: 'NYLEPAY_WALLET',
+        destinationRail: _payLocalFeeRail(),
+      ),
+      'Visa' => _FeeRoute(
+        sourceRail: 'NYLEPAY_WALLET',
+        destinationRail: _visaRail == 'GLOBALPAY' ? 'GLOBALPAY' : 'VISA',
+        sourceAsset: _feeCurrency(),
+        destinationAsset: _feeCurrency(),
+      ),
+      _ => null,
+    };
+  }
+
+  String _payLocalFeeRail() {
+    return switch (_payLocalRail) {
+      'SEND_MONEY' => 'MPESA',
+      _ => _payLocalRail,
+    };
+  }
+
+  String _feeCurrency() {
+    final value = _currencyController.text.trim().toUpperCase();
+    if (value.isEmpty) return 'KSH';
+    return value == 'KES' ? 'KSH' : value;
   }
 
   Future<void> _submitPayLocal() async {
@@ -848,6 +967,58 @@ class _ApiUserSession {
   final String token;
 }
 
+class _FeeRoute {
+  const _FeeRoute({
+    required this.sourceRail,
+    required this.destinationRail,
+    this.sourceAsset = 'KSH',
+    this.destinationAsset = 'KSH',
+  });
+
+  final String sourceRail;
+  final String destinationRail;
+  final String sourceAsset;
+  final String destinationAsset;
+}
+
+class _FeeQuote {
+  const _FeeQuote({
+    required this.currency,
+    required this.baseFee,
+    required this.exciseDuty,
+    required this.vat,
+    required this.totalFee,
+    required this.totalDebit,
+    required this.policy,
+  });
+
+  factory _FeeQuote.fromJson(Map<String, dynamic> json) {
+    final breakdown = json['feeBreakdown'] is Map<String, dynamic>
+        ? json['feeBreakdown'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    return _FeeQuote(
+      currency: (json['destinationAsset'] ?? breakdown['currency'] ?? 'KSH')
+          .toString(),
+      baseFee: _moneyValue(json['baseFee'] ?? breakdown['baseFee']),
+      exciseDuty: _moneyValue(json['exciseDuty'] ?? breakdown['exciseDuty']),
+      vat: _moneyValue(json['vat'] ?? breakdown['vat']),
+      totalFee: _moneyValue(
+        json['totalFee'] ?? json['nylePayFee'] ?? breakdown['customerFee'],
+      ),
+      totalDebit: _moneyValue(json['totalDebit'] ?? breakdown['totalDebit']),
+      policy: (json['feePolicy'] ?? breakdown['policy'] ?? '').toString(),
+    );
+  }
+
+  final String currency;
+  final double baseFee;
+  final double exciseDuty;
+  final double vat;
+  final double totalFee;
+  final double totalDebit;
+  final String policy;
+}
+
 class _TopUpForm extends StatelessWidget {
   const _TopUpForm({
     required this.rail,
@@ -858,6 +1029,9 @@ class _TopUpForm extends StatelessWidget {
     required this.bankAccountController,
     required this.amountController,
     required this.selectedBank,
+    required this.feeQuote,
+    required this.feeLoading,
+    required this.feeError,
     required this.onRailChanged,
     required this.onBankSelected,
     required this.onSubmit,
@@ -871,6 +1045,9 @@ class _TopUpForm extends StatelessWidget {
   final TextEditingController bankAccountController;
   final TextEditingController amountController;
   final _BankOption? selectedBank;
+  final _FeeQuote? feeQuote;
+  final bool feeLoading;
+  final String? feeError;
   final ValueChanged<String> onRailChanged;
   final ValueChanged<_BankOption> onBankSelected;
   final Future<void> Function() onSubmit;
@@ -955,6 +1132,13 @@ class _TopUpForm extends StatelessWidget {
             keyboardType: TextInputType.number,
             inputFormatters: _digitsOnly(_amountMaxLength),
           ),
+          const SizedBox(height: 12),
+          _FeePreview(
+            quote: feeQuote,
+            loading: feeLoading,
+            error: feeError,
+            emptyText: 'NylePay top up fee will appear here.',
+          ),
           const SizedBox(height: 16),
           SizedBox(
             width: double.infinity,
@@ -990,6 +1174,9 @@ class _PayLocalForm extends StatelessWidget {
     required this.businessNumberController,
     required this.accountNumberController,
     required this.amountController,
+    required this.feeQuote,
+    required this.feeLoading,
+    required this.feeError,
     required this.onRailChanged,
     required this.onPreview,
   });
@@ -1000,6 +1187,9 @@ class _PayLocalForm extends StatelessWidget {
   final TextEditingController businessNumberController;
   final TextEditingController accountNumberController;
   final TextEditingController amountController;
+  final _FeeQuote? feeQuote;
+  final bool feeLoading;
+  final String? feeError;
   final ValueChanged<String> onRailChanged;
   final VoidCallback onPreview;
 
@@ -1071,6 +1261,8 @@ class _PayLocalForm extends StatelessWidget {
             keyboardType: TextInputType.number,
             inputFormatters: _digitsOnly(_amountMaxLength),
           ),
+          const SizedBox(height: 12),
+          _FeePreview(quote: feeQuote, loading: feeLoading, error: feeError),
           const SizedBox(height: 16),
           _PreviewButton(onPressed: onPreview),
         ],
@@ -1103,6 +1295,9 @@ class _SendMobileMoneyForm extends StatelessWidget {
     required this.profile,
     required this.destinationController,
     required this.amountController,
+    required this.feeQuote,
+    required this.feeLoading,
+    required this.feeError,
     required this.onRailChanged,
     required this.onPreview,
   });
@@ -1111,6 +1306,9 @@ class _SendMobileMoneyForm extends StatelessWidget {
   final UserProfile? profile;
   final TextEditingController destinationController;
   final TextEditingController amountController;
+  final _FeeQuote? feeQuote;
+  final bool feeLoading;
+  final String? feeError;
   final ValueChanged<String> onRailChanged;
   final VoidCallback onPreview;
 
@@ -1154,6 +1352,8 @@ class _SendMobileMoneyForm extends StatelessWidget {
             keyboardType: TextInputType.number,
             inputFormatters: _digitsOnly(_amountMaxLength),
           ),
+          const SizedBox(height: 12),
+          _FeePreview(quote: feeQuote, loading: feeLoading, error: feeError),
           const SizedBox(height: 16),
           _PreviewButton(onPressed: onPreview),
         ],
@@ -1175,6 +1375,9 @@ class _MoveMoneyBankForm extends StatelessWidget {
     required this.bankAccountController,
     required this.amountController,
     required this.selectedBank,
+    required this.feeQuote,
+    required this.feeLoading,
+    required this.feeError,
     required this.onBankSelected,
     required this.onPreview,
   });
@@ -1184,6 +1387,9 @@ class _MoveMoneyBankForm extends StatelessWidget {
   final TextEditingController bankAccountController;
   final TextEditingController amountController;
   final _BankOption? selectedBank;
+  final _FeeQuote? feeQuote;
+  final bool feeLoading;
+  final String? feeError;
   final ValueChanged<_BankOption> onBankSelected;
   final VoidCallback onPreview;
 
@@ -1242,6 +1448,8 @@ class _MoveMoneyBankForm extends StatelessWidget {
             keyboardType: TextInputType.number,
             inputFormatters: _digitsOnly(_amountMaxLength),
           ),
+          const SizedBox(height: 12),
+          _FeePreview(quote: feeQuote, loading: feeLoading, error: feeError),
           const SizedBox(height: 16),
           _PreviewButton(onPressed: onPreview),
         ],
@@ -1360,6 +1568,9 @@ class _VisaForm extends StatelessWidget {
     required this.countryController,
     required this.currencyController,
     required this.amountController,
+    required this.feeQuote,
+    required this.feeLoading,
+    required this.feeError,
     required this.onRailChanged,
     required this.onPreview,
   });
@@ -1371,6 +1582,9 @@ class _VisaForm extends StatelessWidget {
   final TextEditingController countryController;
   final TextEditingController currencyController;
   final TextEditingController amountController;
+  final _FeeQuote? feeQuote;
+  final bool feeLoading;
+  final String? feeError;
   final ValueChanged<String> onRailChanged;
   final VoidCallback onPreview;
 
@@ -1445,8 +1659,148 @@ class _VisaForm extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 12),
+          _FeePreview(quote: feeQuote, loading: feeLoading, error: feeError),
           const SizedBox(height: 16),
           _PreviewButton(onPressed: onPreview),
+        ],
+      ),
+    );
+  }
+}
+
+class _FeePreview extends StatelessWidget {
+  const _FeePreview({
+    required this.quote,
+    required this.loading,
+    required this.error,
+    this.emptyText = 'Transaction fee will appear here.',
+  });
+
+  final _FeeQuote? quote;
+  final bool loading;
+  final String? error;
+  final String emptyText;
+
+  @override
+  Widget build(BuildContext context) {
+    final quote = this.quote;
+    final hasQuote = quote != null;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: NyleColors.field,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: NyleColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                loading
+                    ? Icons.hourglass_empty_outlined
+                    : Icons.receipt_long_outlined,
+                size: 18,
+                color: loading ? NyleColors.slate : NyleColors.blue,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  loading ? 'Checking fees...' : 'Cost preview',
+                  style: const TextStyle(
+                    color: NyleColors.ink,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          if (error != null)
+            Text(
+              error!,
+              style: const TextStyle(
+                color: NyleColors.slate,
+                fontWeight: FontWeight.w700,
+              ),
+            )
+          else if (!hasQuote)
+            Text(
+              emptyText,
+              style: const TextStyle(
+                color: NyleColors.slate,
+                fontWeight: FontWeight.w700,
+              ),
+            )
+          else ...[
+            _FeeLine(
+              label: 'NylePay fee',
+              value: _formatMoney(quote.currency, quote.baseFee),
+            ),
+            _FeeLine(
+              label: 'KRA excise',
+              value: _formatMoney(quote.currency, quote.exciseDuty),
+            ),
+            if (quote.vat > 0)
+              _FeeLine(
+                label: 'VAT',
+                value: _formatMoney(quote.currency, quote.vat),
+              ),
+            const Divider(height: 16, color: NyleColors.border),
+            _FeeLine(
+              label: 'Total fee',
+              value: _formatMoney(quote.currency, quote.totalFee),
+              strong: true,
+            ),
+            _FeeLine(
+              label: 'You pay',
+              value: _formatMoney(quote.currency, quote.totalDebit),
+              strong: true,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _FeeLine extends StatelessWidget {
+  const _FeeLine({
+    required this.label,
+    required this.value,
+    this.strong = false,
+  });
+
+  final String label;
+  final String value;
+  final bool strong;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: strong ? NyleColors.ink : NyleColors.slate,
+                fontWeight: strong ? FontWeight.w900 : FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            value,
+            style: TextStyle(
+              color: strong ? NyleColors.ink : NyleColors.slate,
+              fontWeight: strong ? FontWeight.w900 : FontWeight.w800,
+            ),
+          ),
         ],
       ),
     );
@@ -1602,6 +1956,17 @@ bool _isDigitsInRange(String value, int minLength, int maxLength) {
   return trimmed.length >= minLength &&
       trimmed.length <= maxLength &&
       RegExp(r'^\d+$').hasMatch(trimmed);
+}
+
+double _moneyValue(Object? value) {
+  if (value is num) return value.toDouble();
+  if (value == null) return 0;
+  return double.tryParse(value.toString()) ?? 0;
+}
+
+String _formatMoney(String currency, double amount) {
+  final normalized = currency.trim().isEmpty ? 'KSH' : currency.trim();
+  return '$normalized ${amount.toStringAsFixed(2)}';
 }
 
 bool _isAmountAtLeast(String value, int minimum) {

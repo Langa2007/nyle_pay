@@ -154,6 +154,32 @@ class NyleApiClient {
     return json['data'] as Map<String, dynamic>? ?? {};
   }
 
+  Future<Map<String, dynamic>> quoteRoute({
+    required String token,
+    required String sourceRail,
+    required String destinationRail,
+    required String amount,
+    String sourceAsset = 'KSH',
+    String destinationAsset = 'KSH',
+    String country = 'KE',
+  }) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/routes/quote'),
+      headers: _headers(token),
+      body: jsonEncode({
+        'sourceRail': sourceRail,
+        'destinationRail': destinationRail,
+        'sourceAsset': sourceAsset,
+        'destinationAsset': destinationAsset,
+        'amount': amount,
+        'country': country,
+        'destination': <String, String>{},
+      }),
+    );
+    final json = _check(response);
+    return json['data'] as Map<String, dynamic>? ?? {};
+  }
+
   Future<Map<String, dynamic>> localPayment({
     required String token,
     required int userId,
