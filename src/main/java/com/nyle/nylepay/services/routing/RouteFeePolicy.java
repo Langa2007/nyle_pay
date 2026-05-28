@@ -140,9 +140,8 @@ public class RouteFeePolicy {
             return fixed(bankBand(amount), "nylepay_to_bank_band");
         }
 
-        if ("VISA".equals(destinationRail) || "GLOBALPAY".equals(destinationRail)
-                || "CARD".equals(destinationRail)) {
-            return fixed(cardBand(amount, currency), "visa_globalpay_band");
+        if ("VISA".equals(destinationRail) || "CARD".equals(destinationRail)) {
+            return fixed(cardBand(amount, currency), "card_band");
         }
 
         if ("MERCHANT".equals(destinationRail)) {

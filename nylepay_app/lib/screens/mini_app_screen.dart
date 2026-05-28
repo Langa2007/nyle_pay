@@ -87,13 +87,13 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       (item) => item.title == widget.title,
       orElse: () => MiniApp(
         title: widget.title,
-        subtitle: widget.title == 'GlobalPay'
-            ? 'Send from NylePay wallet to your GlobalPay card'
+        subtitle: widget.title == 'NylePay Pay'
+            ? 'Pay subscriptions and online merchants from wallet'
             : 'NylePay workflow',
-        icon: widget.title == 'GlobalPay'
-            ? Icons.public_outlined
+        icon: widget.title == 'NylePay Pay'
+            ? Icons.payments_outlined
             : Icons.apps_outlined,
-        color: widget.title == 'GlobalPay'
+        color: widget.title == 'NylePay Pay'
             ? const Color(0xFF7C3AED)
             : NyleColors.blue,
       ),
@@ -232,7 +232,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   },
                   onSubmit: _submitMoveMoneyToBank,
                 )
-              : app.title == 'Visa'
+              : app.title == 'Cards'
               ? _VisaForm(
                   profile: widget.profile,
                   recipientNameController: _recipientNameController,
@@ -247,19 +247,18 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   busy: _busy,
                   onSubmit: _submitVisaTransfer,
                 )
-              : app.title == 'GlobalPay'
-              ? _GlobalPayForm(
+              : app.title == 'NylePay Pay'
+              ? _NylePayPayForm(
                   profile: widget.profile,
-                  recipientNameController: _recipientNameController,
-                  cardNumberController: _cardNumberController,
-                  cardCvvController: _cardCvvController,
+                  merchantController: _recipientNameController,
+                  referenceController: _destinationController,
                   currencyController: _currencyController,
                   amountController: _amountController,
                   feeQuote: _feeQuote,
                   feeLoading: _feeLoading,
                   feeError: _feeError,
                   busy: _busy,
-                  onSubmit: _submitGlobalPay,
+                  onSubmit: _submitNylePayPay,
                 )
               : app.title == 'PayPal'
               ? _PayPalForm(
@@ -408,15 +407,15 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         sourceRail: 'NYLEPAY_WALLET',
         destinationRail: _payLocalFeeRail(),
       ),
-      'Visa' => _FeeRoute(
+      'Cards' => _FeeRoute(
         sourceRail: 'NYLEPAY_WALLET',
-        destinationRail: _visaRail == 'GLOBALPAY' ? 'GLOBALPAY' : 'VISA',
+        destinationRail: 'VISA',
         sourceAsset: _feeCurrency(),
         destinationAsset: _feeCurrency(),
       ),
-      'GlobalPay' => _FeeRoute(
+      'NylePay Pay' => _FeeRoute(
         sourceRail: 'NYLEPAY_WALLET',
-        destinationRail: 'GLOBALPAY',
+        destinationRail: 'MERCHANT',
         sourceAsset: _feeCurrency(),
         destinationAsset: _feeCurrency(),
       ),
@@ -828,11 +827,10 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     );
   }
 
-  Future<void> _submitGlobalPay() async {
+  Future<void> _submitNylePayPay() async {
     final accountNumber = widget.profile?.accountNumber.trim() ?? '';
     final merchantName = _recipientNameController.text.trim();
-    final cardNumber = _cardNumberController.text.trim();
-    final cvv = _cardCvvController.text.trim();
+    final reference = _destinationController.text.trim();
     final currency = _currencyController.text.trim();
     final amount = _amountController.text.trim();
     final session = _requireSession();
@@ -845,36 +843,29 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     }
 
     if (merchantName.isEmpty ||
-        cardNumber.isEmpty ||
-        cvv.isEmpty ||
+        reference.isEmpty ||
         currency.isEmpty ||
         amount.isEmpty) {
-      _showSnack('Enter merchant, GlobalPay card, CVV, currency, and amount.');
-      return;
-    }
-
-    if (!_isExactDigits(cardNumber, _visaCardLength)) {
-      _showSnack('Enter a $_visaCardLength digit GlobalPay card number.');
-      return;
-    }
-    if (!_isDigitsInRange(cvv, _cardCvvMinLength, _cardCvvMaxLength)) {
-      _showSnack('Enter a valid GlobalPay card CVV.');
+      _showSnack('Enter merchant, reference, currency, and amount.');
       return;
     }
 
     if (session == null) return;
     if (!await _confirmTransaction()) return;
     await _runSubmit(
-      () => _api.visaTransfer(
+      () => _api.executeRoute(
         token: session.token,
-        userId: session.userId,
-        method: 'GLOBALPAY',
-        recipientName: merchantName,
-        cardNumber: cardNumber,
-        cvv: cvv,
-        country: 'GLOBALPAY_PAYMENT',
-        currency: currency,
+        sourceRail: 'NYLEPAY_WALLET',
+        destinationRail: 'MERCHANT',
         amount: amount,
+        sourceAsset: _feeCurrency(),
+        destinationAsset: _feeCurrency(),
+        destination: {
+          'merchantName': merchantName,
+          'merchantReference': reference,
+          'paymentMethod': 'NYLEPAY',
+        },
+        purpose: 'NylePay Pay $merchantName',
       ),
     );
   }
@@ -1856,12 +1847,11 @@ class _VisaForm extends StatelessWidget {
   }
 }
 
-class _GlobalPayForm extends StatelessWidget {
-  const _GlobalPayForm({
+class _NylePayPayForm extends StatelessWidget {
+  const _NylePayPayForm({
     required this.profile,
-    required this.recipientNameController,
-    required this.cardNumberController,
-    required this.cardCvvController,
+    required this.merchantController,
+    required this.referenceController,
     required this.currencyController,
     required this.amountController,
     required this.feeQuote,
@@ -1872,9 +1862,8 @@ class _GlobalPayForm extends StatelessWidget {
   });
 
   final UserProfile? profile;
-  final TextEditingController recipientNameController;
-  final TextEditingController cardNumberController;
-  final TextEditingController cardCvvController;
+  final TextEditingController merchantController;
+  final TextEditingController referenceController;
   final TextEditingController currencyController;
   final TextEditingController amountController;
   final _FeeQuote? feeQuote;
@@ -1890,34 +1879,22 @@ class _GlobalPayForm extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'GlobalPay',
+            'NylePay Pay',
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 14),
           _NyleAccountSource(profile: profile),
           const SizedBox(height: 12),
           NyleTextField(
-            controller: recipientNameController,
+            controller: merchantController,
             label: 'Merchant or subscription',
             icon: Icons.storefront_outlined,
           ),
           const SizedBox(height: 12),
           NyleTextField(
-            controller: cardNumberController,
-            label: 'GlobalPay Visa card number',
-            icon: Icons.credit_card,
-            keyboardType: TextInputType.number,
-            maxLength: _visaCardLength,
-            inputFormatters: _digitsOnly(_visaCardLength),
-          ),
-          const SizedBox(height: 12),
-          NyleTextField(
-            controller: cardCvvController,
-            label: 'CVV',
-            icon: Icons.lock_outline,
-            keyboardType: TextInputType.number,
-            maxLength: _cardCvvMaxLength,
-            inputFormatters: _digitsOnly(_cardCvvMaxLength),
+            controller: referenceController,
+            label: 'Account, invoice, or subscription ID',
+            icon: Icons.confirmation_number_outlined,
           ),
           const SizedBox(height: 12),
           Row(
@@ -1946,12 +1923,12 @@ class _GlobalPayForm extends StatelessWidget {
             quote: feeQuote,
             loading: feeLoading,
             error: feeError,
-            emptyText: 'GlobalPay transaction fee will appear here.',
+            emptyText: 'NylePay Pay transaction fee will appear here.',
           ),
           const SizedBox(height: 16),
           _SendButton(
             busy: busy,
-            label: 'Send to GlobalPay',
+            label: 'Pay with NylePay',
             onPressed: onSubmit,
           ),
         ],

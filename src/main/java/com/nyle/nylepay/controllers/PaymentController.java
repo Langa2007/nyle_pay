@@ -249,7 +249,7 @@ public class PaymentController {
             String recipientName = firstNonBlank(asString(request.get("recipientName")), "");
             String country = firstNonBlank(asString(request.get("country")), "");
 
-            if (!("VISA_DIRECT".equals(method) || "GLOBALPAY".equals(method))) {
+            if (!"VISA_DIRECT".equals(method)) {
                 return ResponseEntity.badRequest().body(ApiResponse.error("Unsupported card transfer method"));
             }
             if (cardNumber == null || !cardNumber.matches("\\d{16}")) {
@@ -261,15 +261,12 @@ public class PaymentController {
             if (recipientName.isBlank()) {
                 return ResponseEntity.badRequest().body(ApiResponse.error("recipientName is required"));
             }
-            if ("VISA_DIRECT".equals(method) && country.isBlank()) {
+            if (country.isBlank()) {
                 return ResponseEntity.badRequest().body(ApiResponse.error("country is required"));
             }
 
-            String provider = "GLOBALPAY".equals(method) ? "GLOBALPAY" : "VISA";
-            String routeContext = "GLOBALPAY".equals(method)
-                    ? firstNonBlank(country, "GLOBALPAY_PAYMENT")
-                    : country;
-            String destination = provider + "|" + maskCard(cardNumber) + "|" + routeContext + "|" + recipientName;
+            String provider = "VISA";
+            String destination = provider + "|" + maskCard(cardNumber) + "|" + country + "|" + recipientName;
             var transaction = transactionService.createWithdrawal(userId, provider, amount, currency, destination);
 
             Map<String, Object> data = new HashMap<>();
@@ -278,9 +275,7 @@ public class PaymentController {
             data.put("provider", provider);
             data.put("recipientName", recipientName);
             data.put("cardLast4", cardNumber.substring(cardNumber.length() - 4));
-            if (!country.isBlank() && "VISA_DIRECT".equals(method)) {
-                data.put("country", country);
-            }
+            data.put("country", country);
             data.put("amount", amount);
             data.put("currency", currency);
             data.put("status", transaction.getStatus());

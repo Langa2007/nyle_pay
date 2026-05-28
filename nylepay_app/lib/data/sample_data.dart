@@ -8,8 +8,14 @@ const miniApps = [
     color: NyleColors.blue,
   ),
   MiniApp(
-    title: 'Visa',
-    subtitle: 'Send abroad to Visa cards and GlobalPay',
+    title: 'NylePay Pay',
+    subtitle: 'Pay subscriptions and online merchants from wallet',
+    icon: Icons.payments_outlined,
+    color: Color(0xFF7C3AED),
+  ),
+  MiniApp(
+    title: 'Cards',
+    subtitle: 'Use supported Visa and Mastercard rails',
     icon: Icons.credit_card_outlined,
     color: Color(0xFF1E40AF),
   ),

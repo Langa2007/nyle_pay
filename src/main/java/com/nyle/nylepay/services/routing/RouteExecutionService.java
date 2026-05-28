@@ -146,6 +146,7 @@ public class RouteExecutionService {
             case "PESALINK"       -> withdrawToPesaLink(userId, request, sourceAsset, quote);
             case "BANK"           -> withdrawToBank(userId, request, sourceAsset, quote);
             case "TILL", "PAYBILL", "POCHI" -> payLocalMerchant(userId, request, destinationRail, quote);
+            case "MERCHANT"       -> payNylePayMerchant(userId, request, sourceAsset, quote);
             case "NYLEPAY_WALLET" -> transferToNylePayAccount(userId, request, sourceAsset, quote);
             case "ONCHAIN"        -> withdrawOnChain(userId, request, sourceAsset, quote);
             case "PAYPAL"         -> withdrawToPayPal(userId, request, sourceAsset, quote);
@@ -384,6 +385,21 @@ public class RouteExecutionService {
                 userId, destinationRail, request.getAmount(), destination, accountRef, mpesaResponse);
         return routeResult("PROCESSING", tx, quote,
                 "Local M-Pesa payment dispatched. Final status is updated by B2B callback.");
+    }
+
+    private Map<String, Object> payNylePayMerchant(Long userId, RouteRequest request,
+            String asset, Map<String, Object> quote) {
+        String merchantName = requiredDestination(request, "merchantName");
+        String reference = firstNonBlank(
+                request.getDestination().get("merchantReference"),
+                request.getDestination().get("accountNumber"),
+                request.getDestination().get("subscriptionId"),
+                request.getIdempotencyKey());
+        String destination = merchantName + "|" + firstNonBlank(reference, "NYLEPAY_PAY");
+        Transaction tx = transactionService.createWithdrawal(
+                userId, "MERCHANT", request.getAmount(), asset, destination);
+        return routeResult("PROCESSING", tx, quote,
+                "NylePay merchant payment queued. Final settlement depends on merchant activation.");
     }
 
     private Map<String, Object> transferToNylePayAccount(Long userId, RouteRequest request,

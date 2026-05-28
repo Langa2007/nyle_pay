@@ -89,7 +89,7 @@ public class RouteQuoteService {
 
         List<String> supportedRails = List.of(
                 "NYLEPAY_WALLET", "MPESA", "AIRTEL_MONEY", "PESALINK", "BANK",
-                "CARD", "VISA", "GLOBALPAY", "ONCHAIN", "CEX", "PAYPAL", "TILL", "PAYBILL", "POCHI", "MERCHANT");
+                "CARD", "VISA", "ONCHAIN", "CEX", "PAYPAL", "TILL", "PAYBILL", "POCHI", "MERCHANT");
         if (!supportedRails.contains(sourceRail)) {
             throw new IllegalArgumentException("Unsupported sourceRail: " + sourceRail);
         }
