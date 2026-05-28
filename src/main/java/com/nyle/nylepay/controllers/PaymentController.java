@@ -245,6 +245,7 @@ public class PaymentController {
             String currency = firstNonBlank(asString(request.get("currency")), "USD").toUpperCase();
             String method = firstNonBlank(asString(request.get("method")), "VISA_DIRECT").toUpperCase();
             String cardNumber = digitsOnly(asString(request.get("cardNumber")));
+            String cvv = digitsOnly(asString(request.get("cvv")));
             String recipientName = firstNonBlank(asString(request.get("recipientName")), "");
             String country = firstNonBlank(asString(request.get("country")), "");
 
@@ -254,30 +255,40 @@ public class PaymentController {
             if (cardNumber == null || !cardNumber.matches("\\d{16}")) {
                 return ResponseEntity.badRequest().body(ApiResponse.error("Card number must be 16 digits"));
             }
+            if (cvv == null || !cvv.matches("\\d{3,4}")) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("Card CVV must be 3 or 4 digits"));
+            }
             if (recipientName.isBlank()) {
                 return ResponseEntity.badRequest().body(ApiResponse.error("recipientName is required"));
             }
-            if (country.isBlank()) {
+            if ("VISA_DIRECT".equals(method) && country.isBlank()) {
                 return ResponseEntity.badRequest().body(ApiResponse.error("country is required"));
             }
 
             String provider = "GLOBALPAY".equals(method) ? "GLOBALPAY" : "VISA";
-            String destination = provider + "|" + maskCard(cardNumber) + "|" + country + "|" + recipientName;
+            String routeContext = "GLOBALPAY".equals(method)
+                    ? firstNonBlank(country, "GLOBALPAY_PAYMENT")
+                    : country;
+            String destination = provider + "|" + maskCard(cardNumber) + "|" + routeContext + "|" + recipientName;
             var transaction = transactionService.createWithdrawal(userId, provider, amount, currency, destination);
+
+            Map<String, Object> data = new HashMap<>();
+            data.put("transactionId", transaction.getId());
+            data.put("transactionCode", transaction.getTransactionCode());
+            data.put("provider", provider);
+            data.put("recipientName", recipientName);
+            data.put("cardLast4", cardNumber.substring(cardNumber.length() - 4));
+            if (!country.isBlank() && "VISA_DIRECT".equals(method)) {
+                data.put("country", country);
+            }
+            data.put("amount", amount);
+            data.put("currency", currency);
+            data.put("status", transaction.getStatus());
+            data.put("message", "Card transfer is queued in NylePay. Live settlement depends on provider activation.");
 
             return ResponseEntity.ok(ApiResponse.success(
                     provider + " transfer queued. Transaction Code: " + transaction.getTransactionCode(),
-                    Map.of(
-                            "transactionId", transaction.getId(),
-                            "transactionCode", transaction.getTransactionCode(),
-                            "provider", provider,
-                            "recipientName", recipientName,
-                            "cardLast4", cardNumber.substring(cardNumber.length() - 4),
-                            "country", country,
-                            "amount", amount,
-                            "currency", currency,
-                            "status", transaction.getStatus(),
-                            "message", "Card transfer is queued in NylePay. Live settlement depends on provider activation.")));
+                    data));
         } catch (Exception e) {
             log.error("Internal error during card transfer: {}", e.getMessage(), e);
             return ResponseEntity.badRequest()

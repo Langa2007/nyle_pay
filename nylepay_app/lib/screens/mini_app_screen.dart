@@ -23,7 +23,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
   String _payLocalRail = 'PAYBILL';
   String _sendRail = 'MPESA';
   String _topUpRail = 'MPESA';
-  String _visaRail = 'VISA_DIRECT';
+  final String _visaRail = 'VISA_DIRECT';
   _BankOption? _selectedBank;
   bool _updatingBankText = false;
   bool _busy = false;
@@ -41,6 +41,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
   final _bankAccountController = TextEditingController();
   final _recipientNameController = TextEditingController();
   final _cardNumberController = TextEditingController();
+  final _cardCvvController = TextEditingController();
   final _countryController = TextEditingController();
   final _currencyController = TextEditingController(text: 'USD');
   final _amountController = TextEditingController();
@@ -73,6 +74,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     _bankAccountController.dispose();
     _recipientNameController.dispose();
     _cardNumberController.dispose();
+    _cardCvvController.dispose();
     _countryController.dispose();
     _currencyController.dispose();
     _amountController.dispose();
@@ -232,10 +234,10 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                 )
               : app.title == 'Visa'
               ? _VisaForm(
-                  rail: _visaRail,
                   profile: widget.profile,
                   recipientNameController: _recipientNameController,
                   cardNumberController: _cardNumberController,
+                  cardCvvController: _cardCvvController,
                   countryController: _countryController,
                   currencyController: _currencyController,
                   amountController: _amountController,
@@ -243,13 +245,6 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   feeLoading: _feeLoading,
                   feeError: _feeError,
                   busy: _busy,
-                  onRailChanged: (value) {
-                    setState(() {
-                      _visaRail = value;
-                      _cardNumberController.clear();
-                    });
-                    _scheduleFeeQuote();
-                  },
                   onSubmit: _submitVisaTransfer,
                 )
               : app.title == 'GlobalPay'
@@ -257,7 +252,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   profile: widget.profile,
                   recipientNameController: _recipientNameController,
                   cardNumberController: _cardNumberController,
-                  countryController: _countryController,
+                  cardCvvController: _cardCvvController,
                   currencyController: _currencyController,
                   amountController: _amountController,
                   feeQuote: _feeQuote,
@@ -772,6 +767,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     final accountNumber = widget.profile?.accountNumber.trim() ?? '';
     final recipientName = _recipientNameController.text.trim();
     final cardNumber = _cardNumberController.text.trim();
+    final cvv = _cardCvvController.text.trim();
     final country = _countryController.text.trim();
     final currency = _currencyController.text.trim();
     final amount = _amountController.text.trim();
@@ -791,13 +787,14 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
 
     if (recipientName.isEmpty ||
         cardNumber.isEmpty ||
+        cvv.isEmpty ||
         country.isEmpty ||
         currency.isEmpty ||
         amount.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Enter recipient, card, country, currency, and amount.',
+            'Enter recipient, card, CVV, country, currency, and amount.',
           ),
           behavior: SnackBarBehavior.floating,
         ),
@@ -807,6 +804,10 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
 
     if (!_isExactDigits(cardNumber, _visaCardLength)) {
       _showSnack('Enter a $_visaCardLength digit Visa card number.');
+      return;
+    }
+    if (!_isDigitsInRange(cvv, _cardCvvMinLength, _cardCvvMaxLength)) {
+      _showSnack('Enter a valid card CVV.');
       return;
     }
 
@@ -819,6 +820,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         method: _visaRail,
         recipientName: recipientName,
         cardNumber: cardNumber,
+        cvv: cvv,
         country: country,
         currency: currency,
         amount: amount,
@@ -828,9 +830,9 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
 
   Future<void> _submitGlobalPay() async {
     final accountNumber = widget.profile?.accountNumber.trim() ?? '';
-    final recipientName = _recipientNameController.text.trim();
+    final merchantName = _recipientNameController.text.trim();
     final cardNumber = _cardNumberController.text.trim();
-    final country = _countryController.text.trim();
+    final cvv = _cardCvvController.text.trim();
     final currency = _currencyController.text.trim();
     final amount = _amountController.text.trim();
     final session = _requireSession();
@@ -842,19 +844,21 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       return;
     }
 
-    if (recipientName.isEmpty ||
+    if (merchantName.isEmpty ||
         cardNumber.isEmpty ||
-        country.isEmpty ||
+        cvv.isEmpty ||
         currency.isEmpty ||
         amount.isEmpty) {
-      _showSnack(
-        'Enter GlobalPay recipient, card, country, currency, and amount.',
-      );
+      _showSnack('Enter merchant, GlobalPay card, CVV, currency, and amount.');
       return;
     }
 
     if (!_isExactDigits(cardNumber, _visaCardLength)) {
       _showSnack('Enter a $_visaCardLength digit GlobalPay card number.');
+      return;
+    }
+    if (!_isDigitsInRange(cvv, _cardCvvMinLength, _cardCvvMaxLength)) {
+      _showSnack('Enter a valid GlobalPay card CVV.');
       return;
     }
 
@@ -865,9 +869,10 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         token: session.token,
         userId: session.userId,
         method: 'GLOBALPAY',
-        recipientName: recipientName,
+        recipientName: merchantName,
         cardNumber: cardNumber,
-        country: country,
+        cvv: cvv,
+        country: 'GLOBALPAY_PAYMENT',
         currency: currency,
         amount: amount,
       ),
@@ -1750,10 +1755,10 @@ class _BankSuggestionTile extends StatelessWidget {
 
 class _VisaForm extends StatelessWidget {
   const _VisaForm({
-    required this.rail,
     required this.profile,
     required this.recipientNameController,
     required this.cardNumberController,
+    required this.cardCvvController,
     required this.countryController,
     required this.currencyController,
     required this.amountController,
@@ -1761,14 +1766,13 @@ class _VisaForm extends StatelessWidget {
     required this.feeLoading,
     required this.feeError,
     required this.busy,
-    required this.onRailChanged,
     required this.onSubmit,
   });
 
-  final String rail;
   final UserProfile? profile;
   final TextEditingController recipientNameController;
   final TextEditingController cardNumberController;
+  final TextEditingController cardCvvController;
   final TextEditingController countryController;
   final TextEditingController currencyController;
   final TextEditingController amountController;
@@ -1776,7 +1780,6 @@ class _VisaForm extends StatelessWidget {
   final bool feeLoading;
   final String? feeError;
   final bool busy;
-  final ValueChanged<String> onRailChanged;
   final Future<void> Function() onSubmit;
 
   @override
@@ -1792,20 +1795,6 @@ class _VisaForm extends StatelessWidget {
           const SizedBox(height: 14),
           _NyleAccountSource(profile: profile),
           const SizedBox(height: 12),
-          _NyleDropdownField(
-            value: rail,
-            label: 'Send through',
-            icon: Icons.credit_card_outlined,
-            items: const [
-              DropdownMenuItem(value: 'VISA_DIRECT', child: Text('Visa card')),
-              DropdownMenuItem(
-                value: 'GLOBALPAY',
-                child: Text('M-Pesa GlobalPay'),
-              ),
-            ],
-            onChanged: onRailChanged,
-          ),
-          const SizedBox(height: 12),
           NyleTextField(
             controller: recipientNameController,
             label: 'Recipient name',
@@ -1814,13 +1803,20 @@ class _VisaForm extends StatelessWidget {
           const SizedBox(height: 12),
           NyleTextField(
             controller: cardNumberController,
-            label: rail == 'GLOBALPAY'
-                ? 'GlobalPay Visa card number'
-                : 'Visa card number',
+            label: 'Visa card number',
             icon: Icons.credit_card,
             keyboardType: TextInputType.number,
             maxLength: _visaCardLength,
             inputFormatters: _digitsOnly(_visaCardLength),
+          ),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: cardCvvController,
+            label: 'CVV',
+            icon: Icons.lock_outline,
+            keyboardType: TextInputType.number,
+            maxLength: _cardCvvMaxLength,
+            inputFormatters: _digitsOnly(_cardCvvMaxLength),
           ),
           const SizedBox(height: 12),
           NyleTextField(
@@ -1865,7 +1861,7 @@ class _GlobalPayForm extends StatelessWidget {
     required this.profile,
     required this.recipientNameController,
     required this.cardNumberController,
-    required this.countryController,
+    required this.cardCvvController,
     required this.currencyController,
     required this.amountController,
     required this.feeQuote,
@@ -1878,7 +1874,7 @@ class _GlobalPayForm extends StatelessWidget {
   final UserProfile? profile;
   final TextEditingController recipientNameController;
   final TextEditingController cardNumberController;
-  final TextEditingController countryController;
+  final TextEditingController cardCvvController;
   final TextEditingController currencyController;
   final TextEditingController amountController;
   final _FeeQuote? feeQuote;
@@ -1902,8 +1898,8 @@ class _GlobalPayForm extends StatelessWidget {
           const SizedBox(height: 12),
           NyleTextField(
             controller: recipientNameController,
-            label: 'GlobalPay account name',
-            icon: Icons.person_outline,
+            label: 'Merchant or subscription',
+            icon: Icons.storefront_outlined,
           ),
           const SizedBox(height: 12),
           NyleTextField(
@@ -1916,9 +1912,12 @@ class _GlobalPayForm extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           NyleTextField(
-            controller: countryController,
-            label: 'Destination country',
-            icon: Icons.public_outlined,
+            controller: cardCvvController,
+            label: 'CVV',
+            icon: Icons.lock_outline,
+            keyboardType: TextInputType.number,
+            maxLength: _cardCvvMaxLength,
+            inputFormatters: _digitsOnly(_cardCvvMaxLength),
           ),
           const SizedBox(height: 12),
           Row(
@@ -2412,6 +2411,8 @@ class _SendButton extends StatelessWidget {
 
 const _phoneNumberLength = 10;
 const _visaCardLength = 16;
+const _cardCvvMinLength = 3;
+const _cardCvvMaxLength = 4;
 const _bankAccountMinLength = 6;
 const _bankAccountMaxLength = 16;
 const _businessNumberMaxLength = 8;
