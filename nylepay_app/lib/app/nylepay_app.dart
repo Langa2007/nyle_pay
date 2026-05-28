@@ -117,6 +117,8 @@ class _NylePayShellState extends State<NylePayShell> {
       ),
       AppStage.app => MainScaffold(
         profile: _profile,
+        pin: _pin,
+        biometricsEnabled: _biometricsEnabled,
         currentTab: _tab,
         onTabChanged: (index) => setState(() => _tab = index),
         onLock: _lock,
@@ -131,12 +133,16 @@ class MainScaffold extends StatelessWidget {
   const MainScaffold({
     super.key,
     required this.profile,
+    required this.pin,
+    required this.biometricsEnabled,
     required this.currentTab,
     required this.onTabChanged,
     required this.onLock,
   });
 
   final UserProfile profile;
+  final String pin;
+  final bool biometricsEnabled;
   final int currentTab;
   final ValueChanged<int> onTabChanged;
   final VoidCallback onLock;
@@ -144,11 +150,20 @@ class MainScaffold extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final page = currentTab == 0
-        ? HomeScreen(profile: profile)
+        ? HomeScreen(
+            profile: profile,
+            pin: pin,
+            biometricsEnabled: biometricsEnabled,
+          )
         : ProfileScreen(profile: profile, onLock: onLock);
 
     return Scaffold(
-      drawer: AppSidebar(profile: profile, onLock: onLock),
+      drawer: AppSidebar(
+        profile: profile,
+        pin: pin,
+        biometricsEnabled: biometricsEnabled,
+        onLock: onLock,
+      ),
       appBar: AppBar(
         titleSpacing: 0,
         title: const BrandLockup(compact: true),

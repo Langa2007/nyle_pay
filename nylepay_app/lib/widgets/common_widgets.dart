@@ -480,10 +480,21 @@ class SectionTitle extends StatelessWidget {
   }
 }
 
-void _openMiniApp(BuildContext context, String title, {UserProfile? profile}) {
+void _openMiniApp(
+  BuildContext context,
+  String title, {
+  required String pin,
+  required bool biometricsEnabled,
+  UserProfile? profile,
+}) {
   Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => MiniAppScreen(title: title, profile: profile),
+      builder: (_) => MiniAppScreen(
+        title: title,
+        pin: pin,
+        biometricsEnabled: biometricsEnabled,
+        profile: profile,
+      ),
     ),
   );
 }

@@ -1,9 +1,17 @@
 part of '../main.dart';
 
 class AppSidebar extends StatelessWidget {
-  const AppSidebar({super.key, required this.profile, required this.onLock});
+  const AppSidebar({
+    super.key,
+    required this.profile,
+    required this.pin,
+    required this.biometricsEnabled,
+    required this.onLock,
+  });
 
   final UserProfile profile;
+  final String pin;
+  final bool biometricsEnabled;
   final VoidCallback onLock;
 
   @override
@@ -82,7 +90,13 @@ class AppSidebar extends StatelessWidget {
                       subtitle: Text(app.subtitle),
                       onTap: () {
                         Navigator.of(context).pop();
-                        _openMiniApp(context, app.title, profile: profile);
+                        _openMiniApp(
+                          context,
+                          app.title,
+                          profile: profile,
+                          pin: pin,
+                          biometricsEnabled: biometricsEnabled,
+                        );
                       },
                     ),
                   ),
@@ -93,7 +107,13 @@ class AppSidebar extends StatelessWidget {
                     subtitle: const Text('Help, limits, and payment issues'),
                     onTap: () {
                       Navigator.of(context).pop();
-                      _openMiniApp(context, 'Support', profile: profile);
+                      _openMiniApp(
+                        context,
+                        'Support',
+                        profile: profile,
+                        pin: pin,
+                        biometricsEnabled: biometricsEnabled,
+                      );
                     },
                   ),
                 ],

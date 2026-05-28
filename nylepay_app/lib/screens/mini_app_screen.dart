@@ -1,9 +1,17 @@
 part of '../main.dart';
 
 class MiniAppScreen extends StatefulWidget {
-  const MiniAppScreen({super.key, required this.title, this.profile});
+  const MiniAppScreen({
+    super.key,
+    required this.title,
+    required this.pin,
+    required this.biometricsEnabled,
+    this.profile,
+  });
 
   final String title;
+  final String pin;
+  final bool biometricsEnabled;
   final UserProfile? profile;
 
   @override
@@ -124,6 +132,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   feeQuote: _feeQuote,
                   feeLoading: _feeLoading,
                   feeError: _feeError,
+                  busy: _busy,
                   onRailChanged: (value) {
                     setState(() {
                       _payLocalRail = value;
@@ -133,7 +142,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                     });
                     _scheduleFeeQuote();
                   },
-                  onPreview: _submitPayLocal,
+                  onSubmit: _submitPayLocal,
                 )
               : app.title == 'Top Up'
               ? _TopUpForm(
@@ -180,6 +189,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   feeQuote: _feeQuote,
                   feeLoading: _feeLoading,
                   feeError: _feeError,
+                  busy: _busy,
                   onRailChanged: (value) {
                     setState(() {
                       _sendRail = value;
@@ -187,7 +197,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                     });
                     _scheduleFeeQuote();
                   },
-                  onPreview: _submitSendMobileMoney,
+                  onSubmit: _submitSendMobileMoney,
                 )
               : app.title == 'Move Money'
               ? _MoveMoneyBankForm(
@@ -199,6 +209,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   feeQuote: _feeQuote,
                   feeLoading: _feeLoading,
                   feeError: _feeError,
+                  busy: _busy,
                   onBankSelected: (bank) {
                     setState(() {
                       _selectedBank = bank;
@@ -211,7 +222,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                     _updatingBankText = false;
                     _scheduleFeeQuote();
                   },
-                  onPreview: _submitMoveMoneyToBank,
+                  onSubmit: _submitMoveMoneyToBank,
                 )
               : app.title == 'Visa'
               ? _VisaForm(
@@ -225,6 +236,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   feeQuote: _feeQuote,
                   feeLoading: _feeLoading,
                   feeError: _feeError,
+                  busy: _busy,
                   onRailChanged: (value) {
                     setState(() {
                       _visaRail = value;
@@ -232,7 +244,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                     });
                     _scheduleFeeQuote();
                   },
-                  onPreview: _submitVisaTransfer,
+                  onSubmit: _submitVisaTransfer,
                 )
               : _GenericMiniAppForm(
                   sourceLabel: _sourceLabel(app.title),
@@ -240,7 +252,8 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   sourceController: _sourceController,
                   destinationController: _destinationController,
                   amountController: _amountController,
-                  onPreview: _previewGeneric,
+                  busy: _busy,
+                  onSubmit: _submitGeneric,
                 ),
           const SizedBox(height: 16),
           const NyleCard(
@@ -253,9 +266,9 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                 ),
                 SizedBox(height: 12),
                 BehaviorLine(
-                  title: 'Preview first',
+                  title: 'Cost appears automatically',
                   body:
-                      'NylePay shows fee, speed, steps, and final amount before money moves.',
+                      'NylePay shows fee, speed, steps, and final amount after you enter the amount.',
                 ),
                 BehaviorLine(
                   title: 'Confirm with PIN',
@@ -274,13 +287,15 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     );
   }
 
-  void _previewGeneric() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Cost preview ready.'),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+  Future<void> _submitGeneric() async {
+    if (_sourceController.text.trim().isEmpty ||
+        _destinationController.text.trim().isEmpty ||
+        _amountController.text.trim().isEmpty) {
+      _showSnack('Fill in the transfer details first.');
+      return;
+    }
+    if (!await _confirmTransaction()) return;
+    _showSnack('Request authenticated. This mini app will be connected next.');
   }
 
   void _scheduleFeeQuote() {
@@ -332,8 +347,8 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         _feeQuote = null;
         _feeLoading = false;
         _feeError = error.statusCode == 403
-            ? 'Fee preview is blocked by the server. Please try again after backend redeploy.'
-            : 'Fee preview is not available right now.';
+            ? 'Transaction cost is blocked by the server. Please try again after backend redeploy.'
+            : 'Transaction cost is not available right now.';
       });
     } catch (error) {
       debugPrint(
@@ -343,7 +358,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       setState(() {
         _feeQuote = null;
         _feeLoading = false;
-        _feeError = 'Fee preview is not available right now.';
+        _feeError = 'Transaction cost is not available right now.';
       });
     }
   }
@@ -438,6 +453,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       return;
     }
     if (session == null) return;
+    if (!await _confirmTransaction()) return;
 
     final endpoint = switch (_payLocalRail) {
       'PAYBILL' => 'paybill',
@@ -502,6 +518,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         return;
       }
 
+      if (!await _confirmTransaction()) return;
       setState(() => _busy = true);
       try {
         final result = await _api.initiateMpesaTopUp(
@@ -534,6 +551,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         _showSnack('Login again to continue.');
         return;
       }
+      if (!await _confirmTransaction()) return;
       await _runSubmit(
         () => _api.initiateAirtelTopUp(
           token: token,
@@ -563,6 +581,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       _showSnack('Login again to continue.');
       return;
     }
+    if (!await _confirmTransaction()) return;
     await _runSubmit(
       () => _api.initiateBankTopUp(
         token: token,
@@ -618,6 +637,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     }
 
     if (session == null) return;
+    if (!await _confirmTransaction()) return;
     if (_sendRail == 'MPESA') {
       await _runSubmit(
         () => _api.localPayment(
@@ -686,6 +706,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     }
 
     if (session == null) return;
+    if (!await _confirmTransaction()) return;
     await _runSubmit(
       () => _api.executeRoute(
         token: session.token,
@@ -746,6 +767,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     }
 
     if (session == null) return;
+    if (!await _confirmTransaction()) return;
     await _runSubmit(
       () => _api.visaTransfer(
         token: session.token,
@@ -768,6 +790,25 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       return null;
     }
     return _ApiUserSession(userId: userId, token: token);
+  }
+
+  Future<bool> _confirmTransaction() async {
+    if (widget.pin.length != 4) {
+      _showSnack('Set your 4 digit PIN before sending money.');
+      return false;
+    }
+
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => _TransactionAuthSheet(
+        pin: widget.pin,
+        biometricsEnabled: widget.biometricsEnabled,
+      ),
+    );
+
+    return confirmed == true;
   }
 
   Future<void> _runSubmit(
@@ -927,7 +968,8 @@ class _GenericMiniAppForm extends StatelessWidget {
     required this.sourceController,
     required this.destinationController,
     required this.amountController,
-    required this.onPreview,
+    required this.busy,
+    required this.onSubmit,
   });
 
   final String sourceLabel;
@@ -935,7 +977,8 @@ class _GenericMiniAppForm extends StatelessWidget {
   final TextEditingController sourceController;
   final TextEditingController destinationController;
   final TextEditingController amountController;
-  final VoidCallback onPreview;
+  final bool busy;
+  final Future<void> Function() onSubmit;
 
   @override
   Widget build(BuildContext context) {
@@ -968,7 +1011,7 @@ class _GenericMiniAppForm extends StatelessWidget {
             inputFormatters: _digitsOnly(_amountMaxLength),
           ),
           const SizedBox(height: 16),
-          _PreviewButton(onPressed: onPreview),
+          _SendButton(busy: busy, onPressed: onSubmit),
         ],
       ),
     );
@@ -1171,7 +1214,7 @@ class _TopUpForm extends StatelessWidget {
                     ? 'Starting...'
                     : rail == 'MPESA'
                     ? 'Start M-Pesa top up'
-                    : 'Preview top up',
+                    : 'Start top up',
               ),
             ),
           ),
@@ -1192,8 +1235,9 @@ class _PayLocalForm extends StatelessWidget {
     required this.feeQuote,
     required this.feeLoading,
     required this.feeError,
+    required this.busy,
     required this.onRailChanged,
-    required this.onPreview,
+    required this.onSubmit,
   });
 
   final String rail;
@@ -1205,8 +1249,9 @@ class _PayLocalForm extends StatelessWidget {
   final _FeeQuote? feeQuote;
   final bool feeLoading;
   final String? feeError;
+  final bool busy;
   final ValueChanged<String> onRailChanged;
-  final VoidCallback onPreview;
+  final Future<void> Function() onSubmit;
 
   @override
   Widget build(BuildContext context) {
@@ -1279,7 +1324,7 @@ class _PayLocalForm extends StatelessWidget {
           const SizedBox(height: 12),
           _FeePreview(quote: feeQuote, loading: feeLoading, error: feeError),
           const SizedBox(height: 16),
-          _PreviewButton(onPressed: onPreview),
+          _SendButton(busy: busy, label: 'Send payment', onPressed: onSubmit),
         ],
       ),
     );
@@ -1313,8 +1358,9 @@ class _SendMobileMoneyForm extends StatelessWidget {
     required this.feeQuote,
     required this.feeLoading,
     required this.feeError,
+    required this.busy,
     required this.onRailChanged,
-    required this.onPreview,
+    required this.onSubmit,
   });
 
   final String rail;
@@ -1324,8 +1370,9 @@ class _SendMobileMoneyForm extends StatelessWidget {
   final _FeeQuote? feeQuote;
   final bool feeLoading;
   final String? feeError;
+  final bool busy;
   final ValueChanged<String> onRailChanged;
-  final VoidCallback onPreview;
+  final Future<void> Function() onSubmit;
 
   @override
   Widget build(BuildContext context) {
@@ -1370,7 +1417,7 @@ class _SendMobileMoneyForm extends StatelessWidget {
           const SizedBox(height: 12),
           _FeePreview(quote: feeQuote, loading: feeLoading, error: feeError),
           const SizedBox(height: 16),
-          _PreviewButton(onPressed: onPreview),
+          _SendButton(busy: busy, onPressed: onSubmit),
         ],
       ),
     );
@@ -1393,8 +1440,9 @@ class _MoveMoneyBankForm extends StatelessWidget {
     required this.feeQuote,
     required this.feeLoading,
     required this.feeError,
+    required this.busy,
     required this.onBankSelected,
-    required this.onPreview,
+    required this.onSubmit,
   });
 
   final UserProfile? profile;
@@ -1405,8 +1453,9 @@ class _MoveMoneyBankForm extends StatelessWidget {
   final _FeeQuote? feeQuote;
   final bool feeLoading;
   final String? feeError;
+  final bool busy;
   final ValueChanged<_BankOption> onBankSelected;
-  final VoidCallback onPreview;
+  final Future<void> Function() onSubmit;
 
   @override
   Widget build(BuildContext context) {
@@ -1466,7 +1515,7 @@ class _MoveMoneyBankForm extends StatelessWidget {
           const SizedBox(height: 12),
           _FeePreview(quote: feeQuote, loading: feeLoading, error: feeError),
           const SizedBox(height: 16),
-          _PreviewButton(onPressed: onPreview),
+          _SendButton(busy: busy, label: 'Send to bank', onPressed: onSubmit),
         ],
       ),
     );
@@ -1586,8 +1635,9 @@ class _VisaForm extends StatelessWidget {
     required this.feeQuote,
     required this.feeLoading,
     required this.feeError,
+    required this.busy,
     required this.onRailChanged,
-    required this.onPreview,
+    required this.onSubmit,
   });
 
   final String rail;
@@ -1600,8 +1650,9 @@ class _VisaForm extends StatelessWidget {
   final _FeeQuote? feeQuote;
   final bool feeLoading;
   final String? feeError;
+  final bool busy;
   final ValueChanged<String> onRailChanged;
-  final VoidCallback onPreview;
+  final Future<void> Function() onSubmit;
 
   @override
   Widget build(BuildContext context) {
@@ -1677,7 +1728,7 @@ class _VisaForm extends StatelessWidget {
           const SizedBox(height: 12),
           _FeePreview(quote: feeQuote, loading: feeLoading, error: feeError),
           const SizedBox(height: 16),
-          _PreviewButton(onPressed: onPreview),
+          _SendButton(busy: busy, label: 'Send transfer', onPressed: onSubmit),
         ],
       ),
     );
@@ -1724,7 +1775,7 @@ class _FeePreview extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  loading ? 'Checking fees...' : 'Cost preview',
+                  loading ? 'Checking fees...' : 'Transaction cost',
                   style: const TextStyle(
                     color: NyleColors.ink,
                     fontWeight: FontWeight.w900,
@@ -1815,6 +1866,102 @@ class _FeeLine extends StatelessWidget {
               color: strong ? NyleColors.ink : NyleColors.slate,
               fontWeight: strong ? FontWeight.w900 : FontWeight.w800,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TransactionAuthSheet extends StatefulWidget {
+  const _TransactionAuthSheet({
+    required this.pin,
+    required this.biometricsEnabled,
+  });
+
+  final String pin;
+  final bool biometricsEnabled;
+
+  @override
+  State<_TransactionAuthSheet> createState() => _TransactionAuthSheetState();
+}
+
+class _TransactionAuthSheetState extends State<_TransactionAuthSheet> {
+  String _input = '';
+
+  void _tap(String value) {
+    if (_input.length == 4) return;
+    setState(() => _input += value);
+    if (_input.length == 4) {
+      Future<void>.delayed(const Duration(milliseconds: 120), () {
+        if (!mounted) return;
+        if (_input == widget.pin) {
+          Navigator.of(context).pop(true);
+          return;
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Wrong PIN. Try again.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        setState(() => _input = '');
+      });
+    }
+  }
+
+  void _confirmWithBiometric() {
+    Navigator.of(context).pop(true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        24,
+        18,
+        24,
+        24 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 44,
+            height: 4,
+            decoration: BoxDecoration(
+              color: NyleColors.border,
+              borderRadius: BorderRadius.circular(999),
+            ),
+          ),
+          const SizedBox(height: 22),
+          const Icon(Icons.lock_outline, color: NyleColors.blue, size: 34),
+          const SizedBox(height: 10),
+          const Text(
+            'Authenticate to send',
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 7),
+          const Text(
+            'Enter your 4 digit PIN or use fingerprint.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: NyleColors.slate),
+          ),
+          const SizedBox(height: 22),
+          PinDots(length: _input.length),
+          const SizedBox(height: 18),
+          NumberPad(
+            onTap: _tap,
+            onDelete: () {
+              if (_input.isNotEmpty) {
+                setState(() {
+                  _input = _input.substring(0, _input.length - 1);
+                });
+              }
+            },
+            onBiometric: widget.biometricsEnabled
+                ? _confirmWithBiometric
+                : null,
           ),
         ],
       ),
@@ -1928,19 +2075,31 @@ class _NyleDropdownField extends StatelessWidget {
   }
 }
 
-class _PreviewButton extends StatelessWidget {
-  const _PreviewButton({required this.onPressed});
+class _SendButton extends StatelessWidget {
+  const _SendButton({
+    required this.busy,
+    required this.onPressed,
+    this.label = 'Send',
+  });
 
-  final VoidCallback onPressed;
+  final bool busy;
+  final Future<void> Function() onPressed;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       width: double.infinity,
       child: FilledButton.icon(
-        onPressed: onPressed,
-        icon: const Icon(Icons.payments_outlined),
-        label: const Text('Preview cost'),
+        onPressed: busy ? null : () => onPressed(),
+        icon: busy
+            ? const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.near_me_outlined),
+        label: Text(busy ? 'Sending...' : label),
       ),
     );
   }

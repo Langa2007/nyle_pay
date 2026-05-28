@@ -1,9 +1,16 @@
 part of '../main.dart';
 
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key, required this.profile});
+  const HomeScreen({
+    super.key,
+    required this.profile,
+    required this.pin,
+    required this.biometricsEnabled,
+  });
 
   final UserProfile profile;
+  final String pin;
+  final bool biometricsEnabled;
 
   @override
   Widget build(BuildContext context) {
@@ -22,11 +29,20 @@ class HomeScreen extends StatelessWidget {
         const SizedBox(height: 18),
         BalanceCard(profile: profile),
         const SizedBox(height: 16),
-        QuickActions(profile: profile),
+        QuickActions(
+          profile: profile,
+          pin: pin,
+          biometricsEnabled: biometricsEnabled,
+        ),
         const SizedBox(height: 18),
         const SectionTitle(title: 'Mini apps', action: 'All in menu'),
         const SizedBox(height: 10),
-        MiniAppGrid(apps: miniApps.take(6).toList(), profile: profile),
+        MiniAppGrid(
+          apps: miniApps.take(6).toList(),
+          profile: profile,
+          pin: pin,
+          biometricsEnabled: biometricsEnabled,
+        ),
         const SizedBox(height: 18),
         const SectionTitle(title: 'Transfer in progress', action: 'Track'),
         const SizedBox(height: 10),
@@ -147,9 +163,16 @@ class _BalanceMeta extends StatelessWidget {
 }
 
 class QuickActions extends StatelessWidget {
-  const QuickActions({super.key, required this.profile});
+  const QuickActions({
+    super.key,
+    required this.profile,
+    required this.pin,
+    required this.biometricsEnabled,
+  });
 
   final UserProfile profile;
+  final String pin;
+  final bool biometricsEnabled;
 
   @override
   Widget build(BuildContext context) {
@@ -175,6 +198,8 @@ class QuickActions extends StatelessWidget {
                     context,
                     _miniAppTitleForAction(action.label),
                     profile: profile,
+                    pin: pin,
+                    biometricsEnabled: biometricsEnabled,
                   ),
                   child: Container(
                     height: 86,
@@ -216,10 +241,18 @@ String _miniAppTitleForAction(String label) {
 }
 
 class MiniAppGrid extends StatelessWidget {
-  const MiniAppGrid({super.key, required this.apps, required this.profile});
+  const MiniAppGrid({
+    super.key,
+    required this.apps,
+    required this.profile,
+    required this.pin,
+    required this.biometricsEnabled,
+  });
 
   final List<MiniApp> apps;
   final UserProfile profile;
+  final String pin;
+  final bool biometricsEnabled;
 
   @override
   Widget build(BuildContext context) {
@@ -238,7 +271,12 @@ class MiniAppGrid extends StatelessWidget {
           ),
           itemBuilder: (context, index) {
             final app = apps[index];
-            return MiniAppCard(app: app, profile: profile);
+            return MiniAppCard(
+              app: app,
+              profile: profile,
+              pin: pin,
+              biometricsEnabled: biometricsEnabled,
+            );
           },
         );
       },
@@ -247,16 +285,30 @@ class MiniAppGrid extends StatelessWidget {
 }
 
 class MiniAppCard extends StatelessWidget {
-  const MiniAppCard({super.key, required this.app, required this.profile});
+  const MiniAppCard({
+    super.key,
+    required this.app,
+    required this.profile,
+    required this.pin,
+    required this.biometricsEnabled,
+  });
 
   final MiniApp app;
   final UserProfile profile;
+  final String pin;
+  final bool biometricsEnabled;
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
       borderRadius: BorderRadius.circular(12),
-      onTap: () => _openMiniApp(context, app.title, profile: profile),
+      onTap: () => _openMiniApp(
+        context,
+        app.title,
+        profile: profile,
+        pin: pin,
+        biometricsEnabled: biometricsEnabled,
+      ),
       child: Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
