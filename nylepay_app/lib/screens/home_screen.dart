@@ -180,11 +180,7 @@ class QuickActions extends StatelessWidget {
       _Action('Top up', Icons.add_card_outlined, const Color(0xFF2563EB)),
       _Action('Send', Icons.near_me_outlined, const Color(0xFF0D9488)),
       _Action('Pay', Icons.storefront_outlined, const Color(0xFFD97706)),
-      _Action(
-        'Withdraw',
-        Icons.account_balance_outlined,
-        const Color(0xFF7C3AED),
-      ),
+      _Action('GlobalPay', Icons.public_outlined, const Color(0xFF7C3AED)),
     ];
     return Row(
       children: actions

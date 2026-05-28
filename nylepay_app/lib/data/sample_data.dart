@@ -26,9 +26,9 @@ const miniApps = [
     color: NyleColors.amber,
   ),
   MiniApp(
-    title: 'Withdraw',
-    subtitle: 'Send wallet value to M-Pesa, Airtel, bank, or PesaLink',
-    icon: Icons.account_balance_outlined,
+    title: 'PayPal',
+    subtitle: 'Send from NylePay wallet to a PayPal account',
+    icon: Icons.alternate_email_outlined,
     color: Color(0xFF7C3AED),
   ),
   MiniApp(

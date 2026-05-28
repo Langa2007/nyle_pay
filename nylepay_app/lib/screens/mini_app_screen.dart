@@ -85,9 +85,15 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       (item) => item.title == widget.title,
       orElse: () => MiniApp(
         title: widget.title,
-        subtitle: 'NylePay workflow',
-        icon: Icons.apps_outlined,
-        color: NyleColors.blue,
+        subtitle: widget.title == 'GlobalPay'
+            ? 'Send from NylePay wallet to your GlobalPay card'
+            : 'NylePay workflow',
+        icon: widget.title == 'GlobalPay'
+            ? Icons.public_outlined
+            : Icons.apps_outlined,
+        color: widget.title == 'GlobalPay'
+            ? const Color(0xFF7C3AED)
+            : NyleColors.blue,
       ),
     );
 
@@ -246,6 +252,32 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   },
                   onSubmit: _submitVisaTransfer,
                 )
+              : app.title == 'GlobalPay'
+              ? _GlobalPayForm(
+                  profile: widget.profile,
+                  recipientNameController: _recipientNameController,
+                  cardNumberController: _cardNumberController,
+                  countryController: _countryController,
+                  currencyController: _currencyController,
+                  amountController: _amountController,
+                  feeQuote: _feeQuote,
+                  feeLoading: _feeLoading,
+                  feeError: _feeError,
+                  busy: _busy,
+                  onSubmit: _submitGlobalPay,
+                )
+              : app.title == 'PayPal'
+              ? _PayPalForm(
+                  profile: widget.profile,
+                  emailController: _destinationController,
+                  currencyController: _currencyController,
+                  amountController: _amountController,
+                  feeQuote: _feeQuote,
+                  feeLoading: _feeLoading,
+                  feeError: _feeError,
+                  busy: _busy,
+                  onSubmit: _submitPayPal,
+                )
               : _GenericMiniAppForm(
                   sourceLabel: _sourceLabel(app.title),
                   destinationLabel: _destinationLabel(app.title),
@@ -384,6 +416,18 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       'Visa' => _FeeRoute(
         sourceRail: 'NYLEPAY_WALLET',
         destinationRail: _visaRail == 'GLOBALPAY' ? 'GLOBALPAY' : 'VISA',
+        sourceAsset: _feeCurrency(),
+        destinationAsset: _feeCurrency(),
+      ),
+      'GlobalPay' => _FeeRoute(
+        sourceRail: 'NYLEPAY_WALLET',
+        destinationRail: 'GLOBALPAY',
+        sourceAsset: _feeCurrency(),
+        destinationAsset: _feeCurrency(),
+      ),
+      'PayPal' => _FeeRoute(
+        sourceRail: 'NYLEPAY_WALLET',
+        destinationRail: 'PAYPAL',
         sourceAsset: _feeCurrency(),
         destinationAsset: _feeCurrency(),
       ),
@@ -782,6 +826,94 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     );
   }
 
+  Future<void> _submitGlobalPay() async {
+    final accountNumber = widget.profile?.accountNumber.trim() ?? '';
+    final recipientName = _recipientNameController.text.trim();
+    final cardNumber = _cardNumberController.text.trim();
+    final country = _countryController.text.trim();
+    final currency = _currencyController.text.trim();
+    final amount = _amountController.text.trim();
+    final session = _requireSession();
+
+    if (accountNumber.isEmpty) {
+      _showSnack(
+        'Complete KYC to receive your official NylePay account first.',
+      );
+      return;
+    }
+
+    if (recipientName.isEmpty ||
+        cardNumber.isEmpty ||
+        country.isEmpty ||
+        currency.isEmpty ||
+        amount.isEmpty) {
+      _showSnack(
+        'Enter GlobalPay recipient, card, country, currency, and amount.',
+      );
+      return;
+    }
+
+    if (!_isExactDigits(cardNumber, _visaCardLength)) {
+      _showSnack('Enter a $_visaCardLength digit GlobalPay card number.');
+      return;
+    }
+
+    if (session == null) return;
+    if (!await _confirmTransaction()) return;
+    await _runSubmit(
+      () => _api.visaTransfer(
+        token: session.token,
+        userId: session.userId,
+        method: 'GLOBALPAY',
+        recipientName: recipientName,
+        cardNumber: cardNumber,
+        country: country,
+        currency: currency,
+        amount: amount,
+      ),
+    );
+  }
+
+  Future<void> _submitPayPal() async {
+    final accountNumber = widget.profile?.accountNumber.trim() ?? '';
+    final email = _destinationController.text.trim();
+    final currency = _currencyController.text.trim();
+    final amount = _amountController.text.trim();
+    final session = _requireSession();
+
+    if (accountNumber.isEmpty) {
+      _showSnack(
+        'Complete KYC to receive your official NylePay account first.',
+      );
+      return;
+    }
+
+    if (email.isEmpty || currency.isEmpty || amount.isEmpty) {
+      _showSnack('Enter PayPal email, currency, and amount.');
+      return;
+    }
+
+    if (!_isValidEmail(email)) {
+      _showSnack('Enter a valid PayPal email address.');
+      return;
+    }
+
+    if (session == null) return;
+    if (!await _confirmTransaction()) return;
+    await _runSubmit(
+      () => _api.executeRoute(
+        token: session.token,
+        sourceRail: 'NYLEPAY_WALLET',
+        destinationRail: 'PAYPAL',
+        amount: amount,
+        sourceAsset: _feeCurrency(),
+        destinationAsset: _feeCurrency(),
+        destination: {'email': email},
+        purpose: 'NylePay PayPal payout',
+      ),
+    );
+  }
+
   _ApiUserSession? _requireSession() {
     final userId = widget.profile?.userId;
     final token = widget.profile?.token ?? '';
@@ -946,7 +1078,6 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     if (title.contains('Top')) return 'Top up from';
     if (title.contains('Pay')) return 'Pay from';
     if (title.contains('Crypto')) return 'Crypto source';
-    if (title.contains('Withdraw')) return 'Withdraw from';
     return 'From';
   }
 
@@ -956,7 +1087,6 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     if (title.contains('Crypto')) {
       return 'M-Pesa, Airtel Money, bank, or wallet';
     }
-    if (title.contains('Withdraw')) return 'Destination account';
     return 'To';
   }
 }
@@ -1735,6 +1865,186 @@ class _VisaForm extends StatelessWidget {
   }
 }
 
+class _GlobalPayForm extends StatelessWidget {
+  const _GlobalPayForm({
+    required this.profile,
+    required this.recipientNameController,
+    required this.cardNumberController,
+    required this.countryController,
+    required this.currencyController,
+    required this.amountController,
+    required this.feeQuote,
+    required this.feeLoading,
+    required this.feeError,
+    required this.busy,
+    required this.onSubmit,
+  });
+
+  final UserProfile? profile;
+  final TextEditingController recipientNameController;
+  final TextEditingController cardNumberController;
+  final TextEditingController countryController;
+  final TextEditingController currencyController;
+  final TextEditingController amountController;
+  final _FeeQuote? feeQuote;
+  final bool feeLoading;
+  final String? feeError;
+  final bool busy;
+  final Future<void> Function() onSubmit;
+
+  @override
+  Widget build(BuildContext context) {
+    return NyleCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'GlobalPay',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 14),
+          _NyleAccountSource(profile: profile),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: recipientNameController,
+            label: 'GlobalPay account name',
+            icon: Icons.person_outline,
+          ),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: cardNumberController,
+            label: 'GlobalPay Visa card number',
+            icon: Icons.credit_card,
+            keyboardType: TextInputType.number,
+            maxLength: _visaCardLength,
+            inputFormatters: _digitsOnly(_visaCardLength),
+          ),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: countryController,
+            label: 'Destination country',
+            icon: Icons.public_outlined,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: NyleTextField(
+                  controller: currencyController,
+                  label: 'Currency',
+                  icon: Icons.attach_money,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: NyleTextField(
+                  controller: amountController,
+                  label: 'Amount',
+                  icon: Icons.payments_outlined,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: _digitsOnly(_amountMaxLength),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _FeePreview(
+            quote: feeQuote,
+            loading: feeLoading,
+            error: feeError,
+            emptyText: 'GlobalPay transaction fee will appear here.',
+          ),
+          const SizedBox(height: 16),
+          _SendButton(
+            busy: busy,
+            label: 'Send to GlobalPay',
+            onPressed: onSubmit,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PayPalForm extends StatelessWidget {
+  const _PayPalForm({
+    required this.profile,
+    required this.emailController,
+    required this.currencyController,
+    required this.amountController,
+    required this.feeQuote,
+    required this.feeLoading,
+    required this.feeError,
+    required this.busy,
+    required this.onSubmit,
+  });
+
+  final UserProfile? profile;
+  final TextEditingController emailController;
+  final TextEditingController currencyController;
+  final TextEditingController amountController;
+  final _FeeQuote? feeQuote;
+  final bool feeLoading;
+  final String? feeError;
+  final bool busy;
+  final Future<void> Function() onSubmit;
+
+  @override
+  Widget build(BuildContext context) {
+    return NyleCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'PayPal',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 14),
+          _NyleAccountSource(profile: profile),
+          const SizedBox(height: 12),
+          NyleTextField(
+            controller: emailController,
+            label: 'PayPal email',
+            icon: Icons.alternate_email_outlined,
+            keyboardType: TextInputType.emailAddress,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: NyleTextField(
+                  controller: currencyController,
+                  label: 'Currency',
+                  icon: Icons.attach_money,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: NyleTextField(
+                  controller: amountController,
+                  label: 'Amount',
+                  icon: Icons.payments_outlined,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: _digitsOnly(_amountMaxLength),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _FeePreview(
+            quote: feeQuote,
+            loading: feeLoading,
+            error: feeError,
+            emptyText: 'PayPal transaction fee will appear here.',
+          ),
+          const SizedBox(height: 16),
+          _SendButton(busy: busy, label: 'Send to PayPal', onPressed: onSubmit),
+        ],
+      ),
+    );
+  }
+}
+
 class _FeePreview extends StatelessWidget {
   const _FeePreview({
     required this.quote,
@@ -2130,6 +2440,10 @@ bool _isDigitsInRange(String value, int minLength, int maxLength) {
   return trimmed.length >= minLength &&
       trimmed.length <= maxLength &&
       RegExp(r'^\d+$').hasMatch(trimmed);
+}
+
+bool _isValidEmail(String value) {
+  return RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value.trim());
 }
 
 double _moneyValue(Object? value) {
