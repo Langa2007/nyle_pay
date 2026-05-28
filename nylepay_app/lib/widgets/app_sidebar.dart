@@ -4,13 +4,13 @@ class AppSidebar extends StatelessWidget {
   const AppSidebar({
     super.key,
     required this.profile,
-    required this.pin,
+    required this.pinVerifier,
     required this.biometricsEnabled,
     required this.onLock,
   });
 
   final UserProfile profile;
-  final String pin;
+  final LocalPinVerifier pinVerifier;
   final bool biometricsEnabled;
   final VoidCallback onLock;
 
@@ -94,7 +94,7 @@ class AppSidebar extends StatelessWidget {
                           context,
                           app.title,
                           profile: profile,
-                          pin: pin,
+                          pinVerifier: pinVerifier,
                           biometricsEnabled: biometricsEnabled,
                         );
                       },
@@ -111,7 +111,7 @@ class AppSidebar extends StatelessWidget {
                         context,
                         'Support',
                         profile: profile,
-                        pin: pin,
+                        pinVerifier: pinVerifier,
                         biometricsEnabled: biometricsEnabled,
                       );
                     },

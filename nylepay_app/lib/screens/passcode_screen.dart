@@ -1,14 +1,14 @@
-﻿part of '../main.dart';
+part of '../main.dart';
 
 class PasscodeScreen extends StatefulWidget {
   const PasscodeScreen({
     super.key,
-    required this.pin,
+    required this.pinVerifier,
     required this.biometricsEnabled,
     required this.onUnlock,
   });
 
-  final String pin;
+  final LocalPinVerifier pinVerifier;
   final bool biometricsEnabled;
   final VoidCallback onUnlock;
 
@@ -25,7 +25,7 @@ class _PasscodeScreenState extends State<PasscodeScreen> {
     if (_input.length == 4) {
       Future<void>.delayed(const Duration(milliseconds: 120), () {
         if (!mounted) return;
-        if (_input == widget.pin) {
+        if (widget.pinVerifier.matches(_input)) {
           widget.onUnlock();
         } else {
           ScaffoldMessenger.of(context).showSnackBar(

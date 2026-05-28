@@ -4,12 +4,12 @@ class HomeScreen extends StatelessWidget {
   const HomeScreen({
     super.key,
     required this.profile,
-    required this.pin,
+    required this.pinVerifier,
     required this.biometricsEnabled,
   });
 
   final UserProfile profile;
-  final String pin;
+  final LocalPinVerifier pinVerifier;
   final bool biometricsEnabled;
 
   @override
@@ -31,7 +31,7 @@ class HomeScreen extends StatelessWidget {
         const SizedBox(height: 16),
         QuickActions(
           profile: profile,
-          pin: pin,
+          pinVerifier: pinVerifier,
           biometricsEnabled: biometricsEnabled,
         ),
         const SizedBox(height: 18),
@@ -40,7 +40,7 @@ class HomeScreen extends StatelessWidget {
         MiniAppGrid(
           apps: miniApps.take(6).toList(),
           profile: profile,
-          pin: pin,
+          pinVerifier: pinVerifier,
           biometricsEnabled: biometricsEnabled,
         ),
         const SizedBox(height: 18),
@@ -166,12 +166,12 @@ class QuickActions extends StatelessWidget {
   const QuickActions({
     super.key,
     required this.profile,
-    required this.pin,
+    required this.pinVerifier,
     required this.biometricsEnabled,
   });
 
   final UserProfile profile;
-  final String pin;
+  final LocalPinVerifier pinVerifier;
   final bool biometricsEnabled;
 
   @override
@@ -194,7 +194,7 @@ class QuickActions extends StatelessWidget {
                     context,
                     _miniAppTitleForAction(action.label),
                     profile: profile,
-                    pin: pin,
+                    pinVerifier: pinVerifier,
                     biometricsEnabled: biometricsEnabled,
                   ),
                   child: Container(
@@ -241,13 +241,13 @@ class MiniAppGrid extends StatelessWidget {
     super.key,
     required this.apps,
     required this.profile,
-    required this.pin,
+    required this.pinVerifier,
     required this.biometricsEnabled,
   });
 
   final List<MiniApp> apps;
   final UserProfile profile;
-  final String pin;
+  final LocalPinVerifier pinVerifier;
   final bool biometricsEnabled;
 
   @override
@@ -270,7 +270,7 @@ class MiniAppGrid extends StatelessWidget {
             return MiniAppCard(
               app: app,
               profile: profile,
-              pin: pin,
+              pinVerifier: pinVerifier,
               biometricsEnabled: biometricsEnabled,
             );
           },
@@ -285,13 +285,13 @@ class MiniAppCard extends StatelessWidget {
     super.key,
     required this.app,
     required this.profile,
-    required this.pin,
+    required this.pinVerifier,
     required this.biometricsEnabled,
   });
 
   final MiniApp app;
   final UserProfile profile;
-  final String pin;
+  final LocalPinVerifier pinVerifier;
   final bool biometricsEnabled;
 
   @override
@@ -302,7 +302,7 @@ class MiniAppCard extends StatelessWidget {
         context,
         app.title,
         profile: profile,
-        pin: pin,
+        pinVerifier: pinVerifier,
         biometricsEnabled: biometricsEnabled,
       ),
       child: Container(

@@ -4,13 +4,13 @@ class MiniAppScreen extends StatefulWidget {
   const MiniAppScreen({
     super.key,
     required this.title,
-    required this.pin,
+    required this.pinVerifier,
     required this.biometricsEnabled,
     this.profile,
   });
 
   final String title;
-  final String pin;
+  final LocalPinVerifier pinVerifier;
   final bool biometricsEnabled;
   final UserProfile? profile;
 
@@ -925,17 +925,12 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
   }
 
   Future<bool> _confirmTransaction() async {
-    if (widget.pin.length != 4) {
-      _showSnack('Set your 4 digit PIN before sending money.');
-      return false;
-    }
-
     final confirmed = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (context) => _TransactionAuthSheet(
-        pin: widget.pin,
+        pinVerifier: widget.pinVerifier,
         biometricsEnabled: widget.biometricsEnabled,
       ),
     );
@@ -2185,11 +2180,11 @@ class _FeeLine extends StatelessWidget {
 
 class _TransactionAuthSheet extends StatefulWidget {
   const _TransactionAuthSheet({
-    required this.pin,
+    required this.pinVerifier,
     required this.biometricsEnabled,
   });
 
-  final String pin;
+  final LocalPinVerifier pinVerifier;
   final bool biometricsEnabled;
 
   @override
@@ -2205,7 +2200,7 @@ class _TransactionAuthSheetState extends State<_TransactionAuthSheet> {
     if (_input.length == 4) {
       Future<void>.delayed(const Duration(milliseconds: 120), () {
         if (!mounted) return;
-        if (_input == widget.pin) {
+        if (widget.pinVerifier.matches(_input)) {
           Navigator.of(context).pop(true);
           return;
         }

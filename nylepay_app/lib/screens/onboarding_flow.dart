@@ -3,7 +3,12 @@ part of '../main.dart';
 class OnboardingFlow extends StatefulWidget {
   const OnboardingFlow({super.key, required this.onComplete});
 
-  final void Function(UserProfile profile, String pin, bool biometrics)
+  final void Function(
+    UserProfile profile,
+    LocalPinVerifier pinVerifier,
+    String? rawPin,
+    bool biometrics,
+  )
   onComplete;
 
   @override
@@ -111,7 +116,8 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         );
         widget.onComplete(
           updatedProfile,
-          savedSession.pin,
+          savedSession.pinVerifier,
+          null,
           savedSession.biometricsEnabled,
         );
         return;
@@ -188,6 +194,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       }
       widget.onComplete(
         _profileFromFields('Email confirmed'),
+        LocalPinVerifier.fromPin(pin),
         pin,
         _biometrics,
       );

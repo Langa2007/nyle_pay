@@ -8,6 +8,11 @@ It is designed for a market where money does not live in one place. A Kenyan use
 
 NylePay turns that fragmented reality into one routing layer.
 
+## Documentation
+
+- [Auth and session security](AUTH_SECURITY.md)
+- .
+
 ## The Gap
 
 Kenya already has strong financial rails, but they are scattered:

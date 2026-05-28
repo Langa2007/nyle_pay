@@ -483,7 +483,7 @@ class SectionTitle extends StatelessWidget {
 void _openMiniApp(
   BuildContext context,
   String title, {
-  required String pin,
+  required LocalPinVerifier pinVerifier,
   required bool biometricsEnabled,
   UserProfile? profile,
 }) {
@@ -491,7 +491,7 @@ void _openMiniApp(
     MaterialPageRoute<void>(
       builder: (_) => MiniAppScreen(
         title: title,
-        pin: pin,
+        pinVerifier: pinVerifier,
         biometricsEnabled: biometricsEnabled,
         profile: profile,
       ),

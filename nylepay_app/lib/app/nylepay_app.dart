@@ -51,7 +51,7 @@ class _NylePayShellState extends State<NylePayShell> {
   final _api = NyleApiClient();
   AppStage _stage = AppStage.onboarding;
   int _tab = 0;
-  String _pin = '';
+  LocalPinVerifier? _pinVerifier;
   bool _biometricsEnabled = true;
   UserProfile _profile = UserProfile.sample();
   bool _loadingSession = true;
@@ -68,7 +68,7 @@ class _NylePayShellState extends State<NylePayShell> {
     setState(() {
       if (session != null) {
         _profile = session.profile;
-        _pin = session.pin;
+        _pinVerifier = session.pinVerifier;
         _biometricsEnabled = session.biometricsEnabled;
         _stage = AppStage.passcode;
       } else {
@@ -78,19 +78,26 @@ class _NylePayShellState extends State<NylePayShell> {
     });
   }
 
-  void _completeOnboarding(UserProfile profile, String pin, bool biometrics) {
+  void _completeOnboarding(
+    UserProfile profile,
+    LocalPinVerifier pinVerifier,
+    String? rawPin,
+    bool biometrics,
+  ) {
     setState(() {
       _profile = profile;
-      _pin = pin;
+      _pinVerifier = pinVerifier;
       _biometricsEnabled = biometrics;
       _stage = AppStage.app;
     });
     _sessionStore.save(
       profile: profile,
-      pin: pin,
+      pinVerifier: pinVerifier,
       biometricsEnabled: biometrics,
     );
-    _api.saveAppPin(token: profile.token, pin: pin).catchError((_) {});
+    if (rawPin != null) {
+      _api.saveAppPin(token: profile.token, pin: rawPin).catchError((_) {});
+    }
   }
 
   void _lock() {
@@ -110,19 +117,25 @@ class _NylePayShellState extends State<NylePayShell> {
 
     return switch (_stage) {
       AppStage.onboarding => OnboardingFlow(onComplete: _completeOnboarding),
-      AppStage.passcode => PasscodeScreen(
-        pin: _pin,
-        biometricsEnabled: _biometricsEnabled,
-        onUnlock: _unlock,
-      ),
-      AppStage.app => MainScaffold(
-        profile: _profile,
-        pin: _pin,
-        biometricsEnabled: _biometricsEnabled,
-        currentTab: _tab,
-        onTabChanged: (index) => setState(() => _tab = index),
-        onLock: _lock,
-      ),
+      AppStage.passcode =>
+        _pinVerifier == null
+            ? OnboardingFlow(onComplete: _completeOnboarding)
+            : PasscodeScreen(
+                pinVerifier: _pinVerifier!,
+                biometricsEnabled: _biometricsEnabled,
+                onUnlock: _unlock,
+              ),
+      AppStage.app =>
+        _pinVerifier == null
+            ? OnboardingFlow(onComplete: _completeOnboarding)
+            : MainScaffold(
+                profile: _profile,
+                pinVerifier: _pinVerifier!,
+                biometricsEnabled: _biometricsEnabled,
+                currentTab: _tab,
+                onTabChanged: (index) => setState(() => _tab = index),
+                onLock: _lock,
+              ),
     };
   }
 }
@@ -133,7 +146,7 @@ class MainScaffold extends StatelessWidget {
   const MainScaffold({
     super.key,
     required this.profile,
-    required this.pin,
+    required this.pinVerifier,
     required this.biometricsEnabled,
     required this.currentTab,
     required this.onTabChanged,
@@ -141,7 +154,7 @@ class MainScaffold extends StatelessWidget {
   });
 
   final UserProfile profile;
-  final String pin;
+  final LocalPinVerifier pinVerifier;
   final bool biometricsEnabled;
   final int currentTab;
   final ValueChanged<int> onTabChanged;
@@ -152,7 +165,7 @@ class MainScaffold extends StatelessWidget {
     final page = currentTab == 0
         ? HomeScreen(
             profile: profile,
-            pin: pin,
+            pinVerifier: pinVerifier,
             biometricsEnabled: biometricsEnabled,
           )
         : ProfileScreen(profile: profile, onLock: onLock);
@@ -160,7 +173,7 @@ class MainScaffold extends StatelessWidget {
     return Scaffold(
       drawer: AppSidebar(
         profile: profile,
-        pin: pin,
+        pinVerifier: pinVerifier,
         biometricsEnabled: biometricsEnabled,
         onLock: onLock,
       ),
