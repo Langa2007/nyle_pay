@@ -6,6 +6,7 @@ const miniApps = [
     subtitle: 'Send from NylePay to supported bank accounts',
     icon: Icons.route_outlined,
     color: NyleColors.blue,
+    assetIcon: PaymentIcons.bank,
   ),
   MiniApp(
     title: 'NylePay Pay',
@@ -18,6 +19,7 @@ const miniApps = [
     subtitle: 'Use supported Visa and Mastercard rails',
     icon: Icons.credit_card_outlined,
     color: Color(0xFF1E40AF),
+    assetIcon: PaymentIcons.visa,
   ),
   MiniApp(
     title: 'Top Up',
@@ -36,6 +38,7 @@ const miniApps = [
     subtitle: 'Send from NylePay wallet to a PayPal account',
     icon: Icons.alternate_email_outlined,
     color: Color(0xFF7C3AED),
+    assetIcon: PaymentIcons.paypal,
   ),
   MiniApp(
     title: 'Cash Out Crypto',

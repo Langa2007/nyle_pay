@@ -30,6 +30,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
   bool _feeLoading = false;
   _FeeQuote? _feeQuote;
   String? _feeError;
+  Map<String, dynamic>? _bankTopUpResult;
   Timer? _feeDebounce;
   int _feeRequestId = 0;
   final _sourceController = TextEditingController();
@@ -51,6 +52,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
     super.initState();
     _amountController.addListener(_scheduleFeeQuote);
     _currencyController.addListener(_scheduleFeeQuote);
+    _bankAccountController.addListener(_clearBankTopUpResult);
     _bankSearchController.addListener(() {
       if (!mounted || _updatingBankText) return;
       setState(() {
@@ -58,6 +60,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
             _bankSearchController.text != _selectedBank!.name) {
           _selectedBank = null;
         }
+        _bankTopUpResult = null;
       });
     });
   }
@@ -165,6 +168,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                   feeQuote: _feeQuote,
                   feeLoading: _feeLoading,
                   feeError: _feeError,
+                  bankTopUpResult: _bankTopUpResult,
                   onRailChanged: (value) {
                     setState(() {
                       _topUpRail = value;
@@ -172,12 +176,14 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
                       _bankSearchController.clear();
                       _bankAccountController.clear();
                       _selectedBank = null;
+                      _bankTopUpResult = null;
                     });
                     _scheduleFeeQuote();
                   },
                   onBankSelected: (bank) {
                     setState(() {
                       _selectedBank = bank;
+                      _bankTopUpResult = null;
                     });
                     _updatingBankText = true;
                     _bankSearchController.text = bank.name;
@@ -325,8 +331,16 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
   }
 
   void _scheduleFeeQuote() {
+    if (mounted && _topUpRail == 'BANK' && _bankTopUpResult != null) {
+      setState(() => _bankTopUpResult = null);
+    }
     _feeDebounce?.cancel();
     _feeDebounce = Timer(const Duration(milliseconds: 450), _refreshFeeQuote);
+  }
+
+  void _clearBankTopUpResult() {
+    if (!mounted || _topUpRail != 'BANK' || _bankTopUpResult == null) return;
+    setState(() => _bankTopUpResult = null);
   }
 
   Future<void> _refreshFeeQuote() async {
@@ -619,7 +633,6 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
       _showSnack('Login again to continue.');
       return;
     }
-    if (!await _confirmTransaction()) return;
     await _runSubmit(
       () => _api.initiateBankTopUp(
         token: token,
@@ -629,14 +642,9 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         bankName: _selectedBank!.name,
         bankAccount: _bankAccountController.text.trim(),
       ),
-      onResult: (result) => _watchTopUpStatus(
-        token: token,
-        result: result,
-        failureMessage:
-            'Bank top up was not completed. Your NylePay account was not credited.',
-        waitingMessage:
-            'Bank top up is waiting for confirmation. Your account will be credited once the payment clears.',
-      ),
+      onResult: (result) async {
+        setState(() => _bankTopUpResult = result);
+      },
     );
     return;
   }
@@ -1211,6 +1219,7 @@ class _TopUpForm extends StatelessWidget {
     required this.feeQuote,
     required this.feeLoading,
     required this.feeError,
+    required this.bankTopUpResult,
     required this.onRailChanged,
     required this.onBankSelected,
     required this.onSubmit,
@@ -1227,6 +1236,7 @@ class _TopUpForm extends StatelessWidget {
   final _FeeQuote? feeQuote;
   final bool feeLoading;
   final String? feeError;
+  final Map<String, dynamic>? bankTopUpResult;
   final ValueChanged<String> onRailChanged;
   final ValueChanged<_BankOption> onBankSelected;
   final Future<void> Function() onSubmit;
@@ -1250,9 +1260,13 @@ class _TopUpForm extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Top Up NylePay',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          const PaymentMethodHeader(
+            title: 'Top Up NylePay',
+            assets: [
+              PaymentIcons.mpesa,
+              PaymentIcons.airtel,
+              PaymentIcons.bank,
+            ],
           ),
           const SizedBox(height: 14),
           _NyleAccountSource(profile: profile, label: 'To NylePay account'),
@@ -1262,17 +1276,37 @@ class _TopUpForm extends StatelessWidget {
             label: 'Top up from',
             icon: Icons.add_card_outlined,
             items: const [
-              DropdownMenuItem(value: 'MPESA', child: Text('M-Pesa')),
-              DropdownMenuItem(value: 'AIRTEL', child: Text('Airtel Money')),
-              DropdownMenuItem(value: 'BANK', child: Text('Bank')),
+              DropdownMenuItem(
+                value: 'MPESA',
+                child: PaymentMethodLabel(
+                  asset: PaymentIcons.mpesa,
+                  label: 'M-Pesa',
+                ),
+              ),
+              DropdownMenuItem(
+                value: 'AIRTEL',
+                child: PaymentMethodLabel(
+                  asset: PaymentIcons.airtel,
+                  label: 'Airtel Money',
+                ),
+              ),
+              DropdownMenuItem(
+                value: 'BANK',
+                child: PaymentMethodLabel(
+                  asset: PaymentIcons.bank,
+                  label: 'Bank',
+                ),
+              ),
             ],
             onChanged: onRailChanged,
           ),
           const SizedBox(height: 12),
           if (isBank) ...[
+            const _BankTopUpNotice(),
+            const SizedBox(height: 12),
             NyleTextField(
               controller: bankSearchController,
-              label: 'Search your bank',
+              label: 'Bank you will pay from',
               icon: Icons.account_balance_outlined,
             ),
             if (query.isNotEmpty) ...[
@@ -1286,12 +1320,16 @@ class _TopUpForm extends StatelessWidget {
             const SizedBox(height: 12),
             NyleTextField(
               controller: bankAccountController,
-              label: 'Your bank account number',
+              label: 'Account you will pay from',
               icon: Icons.confirmation_number_outlined,
               keyboardType: TextInputType.number,
               maxLength: _bankAccountMaxLength,
               inputFormatters: _digitsOnly(_bankAccountMaxLength),
             ),
+            if (bankTopUpResult != null) ...[
+              const SizedBox(height: 12),
+              _BankTopUpInstructions(result: bankTopUpResult!),
+            ],
           ] else
             NyleTextField(
               controller: phoneController,
@@ -1333,6 +1371,8 @@ class _TopUpForm extends StatelessWidget {
               label: Text(
                 busy
                     ? 'Starting...'
+                    : rail == 'BANK'
+                    ? 'Generate bank transfer instructions'
                     : rail == 'MPESA'
                     ? 'Start M-Pesa top up'
                     : 'Start top up',
@@ -1381,9 +1421,9 @@ class _PayLocalForm extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Pay Local',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          const PaymentMethodHeader(
+            title: 'Pay Local',
+            assets: [PaymentIcons.mpesa],
           ),
           const SizedBox(height: 14),
           _NyleAccountSource(profile: profile),
@@ -1393,15 +1433,33 @@ class _PayLocalForm extends StatelessWidget {
             label: 'Pay to',
             icon: Icons.local_atm_outlined,
             items: const [
-              DropdownMenuItem(value: 'PAYBILL', child: Text('M-Pesa Paybill')),
-              DropdownMenuItem(value: 'TILL', child: Text('M-Pesa Till')),
+              DropdownMenuItem(
+                value: 'PAYBILL',
+                child: PaymentMethodLabel(
+                  asset: PaymentIcons.mpesa,
+                  label: 'M-Pesa Paybill',
+                ),
+              ),
+              DropdownMenuItem(
+                value: 'TILL',
+                child: PaymentMethodLabel(
+                  asset: PaymentIcons.mpesa,
+                  label: 'M-Pesa Till',
+                ),
+              ),
               DropdownMenuItem(
                 value: 'POCHI',
-                child: Text('Pochi la Biashara'),
+                child: PaymentMethodLabel(
+                  asset: PaymentIcons.mpesa,
+                  label: 'Pochi la Biashara',
+                ),
               ),
               DropdownMenuItem(
                 value: 'SEND_MONEY',
-                child: Text('Send to M-Pesa'),
+                child: PaymentMethodLabel(
+                  asset: PaymentIcons.mpesa,
+                  label: 'Send to M-Pesa',
+                ),
               ),
             ],
             onChanged: onRailChanged,
@@ -1501,9 +1559,9 @@ class _SendMobileMoneyForm extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Send Mobile Money',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          const PaymentMethodHeader(
+            title: 'Send Mobile Money',
+            assets: [PaymentIcons.mpesa, PaymentIcons.airtel],
           ),
           const SizedBox(height: 14),
           _NyleAccountSource(profile: profile),
@@ -1513,8 +1571,20 @@ class _SendMobileMoneyForm extends StatelessWidget {
             label: 'Send to',
             icon: Icons.phone_iphone,
             items: const [
-              DropdownMenuItem(value: 'MPESA', child: Text('M-Pesa')),
-              DropdownMenuItem(value: 'AIRTEL', child: Text('Airtel Money')),
+              DropdownMenuItem(
+                value: 'MPESA',
+                child: PaymentMethodLabel(
+                  asset: PaymentIcons.mpesa,
+                  label: 'M-Pesa',
+                ),
+              ),
+              DropdownMenuItem(
+                value: 'AIRTEL',
+                child: PaymentMethodLabel(
+                  asset: PaymentIcons.airtel,
+                  label: 'Airtel Money',
+                ),
+              ),
             ],
             onChanged: onRailChanged,
           ),
@@ -1596,9 +1666,9 @@ class _MoveMoneyBankForm extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Move Money to Bank',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          const PaymentMethodHeader(
+            title: 'Move Money to Bank',
+            assets: [PaymentIcons.bank],
           ),
           const SizedBox(height: 14),
           _NyleAccountSource(profile: profile),
@@ -1698,6 +1768,145 @@ class _BankSuggestions extends StatelessWidget {
   }
 }
 
+class _BankTopUpNotice extends StatelessWidget {
+  const _BankTopUpNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: NyleColors.blue.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: NyleColors.blue.withValues(alpha: 0.20)),
+      ),
+      child: const Text(
+        'Bank top-up does not send a bank prompt. Generate instructions, then transfer from your bank app using the exact reference shown.',
+        style: TextStyle(
+          color: NyleColors.ink,
+          fontWeight: FontWeight.w700,
+          height: 1.35,
+        ),
+      ),
+    );
+  }
+}
+
+class _BankTopUpInstructions extends StatelessWidget {
+  const _BankTopUpInstructions({required this.result});
+
+  final Map<String, dynamic> result;
+
+  @override
+  Widget build(BuildContext context) {
+    final rawDetails = result['bankDetails'];
+    final details = rawDetails is Map
+        ? rawDetails.cast<String, dynamic>()
+        : <String, dynamic>{};
+    final reference = _text(details['reference'] ?? result['reference']);
+    final transactionCode = _text(result['transactionCode']);
+    final rows = <({String label, String value})>[
+      (label: 'Bank', value: _text(details['bankName'])),
+      (label: 'Account name', value: _text(details['accountName'])),
+      (label: 'Account number', value: _text(details['accountNumber'])),
+      (label: 'Bank code', value: _text(details['bankCode'])),
+      (label: 'SWIFT', value: _text(details['swiftCode'])),
+      (label: 'Amount', value: _amount(details)),
+      (label: 'Reference', value: reference),
+      (label: 'Transaction code', value: transactionCode),
+    ].where((row) => row.value.isNotEmpty).toList();
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: NyleColors.field,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: NyleColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Bank transfer instructions',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Open your bank app and send the exact amount to this NylePay account. Use the reference exactly so we can credit your wallet after the bank transfer clears.',
+            style: TextStyle(
+              color: NyleColors.slate,
+              fontWeight: FontWeight.w600,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 12),
+          for (final row in rows) _BankInstructionRow(row: row),
+        ],
+      ),
+    );
+  }
+
+  static String _text(Object? value) => (value ?? '').toString().trim();
+
+  static String _amount(Map<String, dynamic> details) {
+    final amount = _text(details['amount']);
+    if (amount.isEmpty) return '';
+    final currency = _text(details['currency']);
+    return currency.isEmpty ? amount : '$currency $amount';
+  }
+}
+
+class _BankInstructionRow extends StatelessWidget {
+  const _BankInstructionRow({required this.row});
+
+  final ({String label, String value}) row;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 112,
+            child: Text(
+              row.label,
+              style: const TextStyle(
+                color: NyleColors.slate,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          Expanded(
+            child: SelectableText(
+              row.value,
+              style: const TextStyle(fontWeight: FontWeight.w900),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Copy',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.copy_outlined, size: 18),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: row.value));
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('${row.label} copied'),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _BankSuggestionTile extends StatelessWidget {
   const _BankSuggestionTile({
     required this.bank,
@@ -1779,9 +1988,9 @@ class _VisaForm extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Visa Transfers',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          const PaymentMethodHeader(
+            title: 'Visa and Mastercard Transfers',
+            assets: [PaymentIcons.visa, PaymentIcons.mastercard],
           ),
           const SizedBox(height: 14),
           _NyleAccountSource(profile: profile),
@@ -1966,9 +2175,9 @@ class _PayPalForm extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'PayPal',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          const PaymentMethodHeader(
+            title: 'PayPal',
+            assets: [PaymentIcons.paypal],
           ),
           const SizedBox(height: 14),
           _NyleAccountSource(profile: profile),

@@ -322,7 +322,15 @@ class MiniAppCard extends StatelessWidget {
                 color: app.color.withValues(alpha: 0.10),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: Icon(app.icon, color: app.color, size: 21),
+              child: app.assetIcon == null
+                  ? Icon(app.icon, color: app.color, size: 21)
+                  : Center(
+                      child: PaymentMethodMark(
+                        asset: app.assetIcon!,
+                        size: 24,
+                        semanticsLabel: app.title,
+                      ),
+                    ),
             ),
             const Spacer(),
             Text(

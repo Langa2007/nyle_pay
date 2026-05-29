@@ -94,12 +94,14 @@ class MiniApp {
     required this.subtitle,
     required this.icon,
     required this.color,
+    this.assetIcon,
   });
 
   final String title;
   final String subtitle;
   final IconData icon;
   final Color color;
+  final String? assetIcon;
 }
 
 class Activity {

@@ -1,5 +1,95 @@
 part of '../main.dart';
 
+class PaymentIcons {
+  const PaymentIcons._();
+
+  static const mpesa = 'assets/payment_icons/mpesa.svg';
+  static const airtel = 'assets/payment_icons/airtel.svg';
+  static const bank = 'assets/payment_icons/bank.svg';
+  static const visa = 'assets/payment_icons/visa.svg';
+  static const mastercard = 'assets/payment_icons/mastercard.svg';
+  static const paypal = 'assets/payment_icons/paypal.svg';
+}
+
+class PaymentMethodMark extends StatelessWidget {
+  const PaymentMethodMark({
+    super.key,
+    required this.asset,
+    this.size = 22,
+    this.semanticsLabel,
+  });
+
+  final String asset;
+  final double size;
+  final String? semanticsLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox.square(
+      dimension: size,
+      child: SvgPicture.asset(
+        asset,
+        fit: BoxFit.contain,
+        semanticsLabel: semanticsLabel,
+      ),
+    );
+  }
+}
+
+class PaymentMethodLabel extends StatelessWidget {
+  const PaymentMethodLabel({
+    super.key,
+    required this.asset,
+    required this.label,
+    this.iconSize = 20,
+  });
+
+  final String asset;
+  final String label;
+  final double iconSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        PaymentMethodMark(asset: asset, size: iconSize, semanticsLabel: label),
+        const SizedBox(width: 10),
+        Text(label),
+      ],
+    );
+  }
+}
+
+class PaymentMethodHeader extends StatelessWidget {
+  const PaymentMethodHeader({
+    super.key,
+    required this.title,
+    required this.assets,
+  });
+
+  final String title;
+  final List<String> assets;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        for (final asset in assets) ...[
+          PaymentMethodMark(asset: asset, size: 28, semanticsLabel: title),
+          const SizedBox(width: 8),
+        ],
+        Expanded(
+          child: Text(
+            title,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class ProfileRow extends StatelessWidget {
   const ProfileRow({
     super.key,
