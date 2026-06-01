@@ -699,6 +699,21 @@ td > button {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.privacy-result,
+.record-result {
+  display: grid;
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.privacy-result {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.three-column.compact {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .info-item {
   display: grid;
   justify-content: stretch;
@@ -743,6 +758,7 @@ td > button {
   .metric-grid,
   .two-column,
   .three-column,
+  .privacy-result,
   .form-grid,
   .settings-grid,
   .nav-stack {

@@ -15,62 +15,35 @@ const NAV_ITEMS = [
   ['settings', 'Settings', 'settings'],
 ];
 
-const FALLBACK = {
+const EMPTY_STATE = {
   metrics: {
-    totalUsers: 12840,
-    totalTransactions: 394128,
-    completedTransactions: 379404,
-    pendingTransactions: 2138,
-    failedTransactions: 3186,
-    successRate: 96.3,
-    volumeByCurrency: { KSH: 1284930040, USD: 483900, ETH: 136 },
-    transactionTypes: { DEPOSIT: 167420, WITHDRAW: 122016, PAYMENT: 71220, TRANSFER: 33472 },
-    dailyVolume: [
-      { date: '2026-05-26', volume: 14840000, count: 8402 },
-      { date: '2026-05-27', volume: 18930000, count: 9420 },
-      { date: '2026-05-28', volume: 17190000, count: 8975 },
-      { date: '2026-05-29', volume: 21860000, count: 10318 },
-      { date: '2026-05-30', volume: 24310000, count: 11204 },
-      { date: '2026-05-31', volume: 20120000, count: 9841 },
-      { date: '2026-06-01', volume: 26490000, count: 12006 },
-    ],
+    totalUsers: 0,
+    totalTransactions: 0,
+    completedTransactions: 0,
+    pendingTransactions: 0,
+    failedTransactions: 0,
+    successRate: 0,
+    volumeByCurrency: {},
+    transactionTypes: {},
+    dailyVolume: [],
   },
-  transactions: [
-    { id: 90122, userId: 4401, transactionCode: 'NPY-MP2BK-90122', type: 'WITHDRAW', provider: 'MPESA', amount: 25000, currency: 'KSH', status: 'PROCESSING', sourceRail: 'NYLEPAY_WALLET', destinationRail: 'PESALINK', routeGroup: 'WALLET_TO_BANK', timestamp: '2026-06-01T09:24:00' },
-    { id: 90121, userId: 7781, transactionCode: 'NPY-PAY-90121', type: 'PAYMENT', provider: 'CARD', amount: 894, currency: 'USD', status: 'COMPLETED', sourceRail: 'CARD', destinationRail: 'MERCHANT', routeGroup: 'CARD_TO_MERCHANT', timestamp: '2026-06-01T09:17:00' },
-    { id: 90118, userId: 1033, transactionCode: 'NPY-ONC-90118', type: 'CRYPTO_TRANSFER', provider: 'BLOCKCHAIN', amount: 1.8, currency: 'ETH', status: 'PENDING', sourceRail: 'ONCHAIN', destinationRail: 'NYLEPAY_WALLET', routeGroup: 'ONCHAIN_TO_WALLET', timestamp: '2026-06-01T08:58:00' },
-    { id: 90110, userId: 8812, transactionCode: 'NPY-MP-90110', type: 'DEPOSIT', provider: 'MPESA', amount: 6400, currency: 'KSH', status: 'FAILED', sourceRail: 'MPESA', destinationRail: 'NYLEPAY_WALLET', routeGroup: 'MPESA_TO_WALLET', timestamp: '2026-06-01T08:32:00' },
-  ],
-  users: [
-    { id: 7781, fullName: 'Amina Wanjiku', email: 'amina@example.com', role: 'USER', accountNumber: 'NPY77810023', kycStatus: 'VERIFIED', accountStatus: 'ACTIVE', mpesaNumber: '+254700111222', emailVerified: true, createdAt: '2026-03-12T10:00:00' },
-    { id: 4401, fullName: 'Omondi Otieno', email: 'omondi@example.com', role: 'USER', accountNumber: 'NPY44018914', kycStatus: 'VERIFIED', accountStatus: 'FROZEN', legalHoldAuthority: 'High Court of Kenya', legalHoldReference: 'HC-AML-2417', emailVerified: true, createdAt: '2026-01-22T11:20:00' },
-    { id: 1033, fullName: 'Grace Njeri', email: 'grace@example.com', role: 'USER', accountNumber: 'NPY10334421', kycStatus: 'PENDING', accountStatus: 'ACTIVE', emailVerified: true, createdAt: '2026-05-03T15:33:00' },
-    { id: 8812, fullName: 'David Mwangi', email: 'david@example.com', role: 'USER', accountNumber: null, kycStatus: 'REJECTED', accountStatus: 'BLOCKED', emailVerified: false, createdAt: '2026-05-25T08:43:00' },
-  ],
-  webhooks: [
-    { id: 87, merchantId: 24, eventId: 'evt_7be2', eventType: 'payment.succeeded', status: 'FAILED', attempts: 6, lastHttpStatus: 503, lastError: 'Merchant endpoint timed out', nextRetryAt: '2026-06-01T10:15:00' },
-    { id: 86, merchantId: 19, eventId: 'evt_4ca9', eventType: 'refund.succeeded', status: 'FAILED', attempts: 4, lastHttpStatus: 401, lastError: 'Invalid signature at merchant endpoint', nextRetryAt: '2026-06-01T10:45:00' },
-  ],
+  transactions: [],
+  webhooks: [],
   merchantMetrics: {
-    totalMerchants: 246,
-    sandboxMerchants: 161,
-    pendingApproval: 18,
-    liveMerchants: 59,
-    suspendedMerchants: 8,
-    checkoutSessions: 18420,
-    failedWebhooks: 11,
-    pendingSettlement: 4229100,
-    apiUsers: 220,
-    realApiUsers: 59,
-    sandboxApiUsers: 161,
-    statusBreakdown: { SANDBOX: 161, PENDING: 18, ACTIVE: 59, SUSPENDED: 8 },
+    totalMerchants: 0,
+    sandboxMerchants: 0,
+    pendingApproval: 0,
+    liveMerchants: 0,
+    suspendedMerchants: 0,
+    checkoutSessions: 0,
+    failedWebhooks: 0,
+    pendingSettlement: 0,
+    apiUsers: 0,
+    realApiUsers: 0,
+    sandboxApiUsers: 0,
+    statusBreakdown: {},
   },
-  merchants: [
-    { id: 24, userId: 7781, businessName: 'Twiga Market', businessEmail: 'payments@twiga.example', publicKey: 'npy_pub_live_twiga', status: 'ACTIVE', kycStatus: 'VERIFIED', feePercent: 1.5, settlementCurrency: 'KES', pendingSettlement: 342000, settlementPhone: '254712345678', settlementBankName: 'KCB', webhookUrl: 'https://twiga.example/nylepay/webhook', createdAt: '2026-05-01T10:20:00' },
-    { id: 25, userId: 1033, businessName: 'Sandbox Workspace', businessEmail: 'dev@example.com', publicKey: 'npy_test_pk_dev', status: 'SANDBOX', kycStatus: 'NONE', feePercent: 1.5, settlementCurrency: 'KES', pendingSettlement: 0, webhookUrl: '', createdAt: '2026-05-22T14:05:00' },
-    { id: 26, userId: 4401, businessName: 'Savannah Logistics', businessEmail: 'ops@savannah.example', publicKey: 'npy_pub_savannah', status: 'PENDING', kycStatus: 'PENDING', feePercent: 1.2, settlementCurrency: 'KES', pendingSettlement: 0, settlementBankName: 'Equity', webhookUrl: 'https://api.savannah.example/hooks/nylepay', createdAt: '2026-05-29T09:12:00' },
-    { id: 27, userId: 8812, businessName: 'Blocked Merchant', businessEmail: 'risk@example.com', publicKey: 'npy_pub_risk', status: 'SUSPENDED', kycStatus: 'REJECTED', feePercent: 2.1, settlementCurrency: 'USD', pendingSettlement: 12900, webhookUrl: 'https://risk.example/webhook', createdAt: '2026-04-17T13:18:00' },
-  ],
+  merchants: [],
 };
 
 const governmentIssues = [
@@ -137,10 +110,6 @@ function readableFetchError(error) {
   return error.message || 'Request failed';
 }
 
-function valueOr(result, fallback) {
-  return result.status === 'fulfilled' ? result.value : fallback;
-}
-
 function money(value, currency = 'KSH') {
   const amount = Number(value || 0);
   return new Intl.NumberFormat('en-KE', {
@@ -159,7 +128,7 @@ function statusClass(status = '') {
   const normalized = status.toLowerCase();
   if (['completed', 'active', 'verified', 'delivered', 'live'].includes(normalized)) return 'good';
   if (['pending', 'processing', 'retrying', 'preparing', 'open', 'sandbox', 'none'].includes(normalized)) return 'watch';
-  if (['failed', 'blocked', 'rejected', 'evidence needed', 'suspended'].includes(normalized)) return 'bad';
+  if (['failed', 'blocked', 'rejected', 'evidence needed', 'suspended', 'gdpr_erased', 'erased'].includes(normalized)) return 'bad';
   if (['frozen', 'legal hold active', 'identity check', 'due soon'].includes(normalized)) return 'hold';
   return 'neutral';
 }
@@ -172,17 +141,20 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState('');
   const [apiMode, setApiMode] = useState('Live');
-  const [metrics, setMetrics] = useState(FALLBACK.metrics);
-  const [transactions, setTransactions] = useState(FALLBACK.transactions);
-  const [users, setUsers] = useState(FALLBACK.users);
-  const [webhooks, setWebhooks] = useState(FALLBACK.webhooks);
-  const [merchantMetrics, setMerchantMetrics] = useState(FALLBACK.merchantMetrics);
-  const [merchants, setMerchants] = useState(FALLBACK.merchants);
-  const [selectedUser, setSelectedUser] = useState(FALLBACK.users[0]);
-  const [selectedMerchant, setSelectedMerchant] = useState(FALLBACK.merchants[0]);
+  const [metrics, setMetrics] = useState(EMPTY_STATE.metrics);
+  const [transactions, setTransactions] = useState(EMPTY_STATE.transactions);
+  const [webhooks, setWebhooks] = useState(EMPTY_STATE.webhooks);
+  const [merchantMetrics, setMerchantMetrics] = useState(EMPTY_STATE.merchantMetrics);
+  const [merchants, setMerchants] = useState(EMPTY_STATE.merchants);
+  const [selectedUser, setSelectedUser] = useState(null);
+  const [selectedMerchant, setSelectedMerchant] = useState(null);
   const [loginState, setLoginState] = useState({ email: '', password: '', loading: false, error: '' });
+  const [userSearch, setUserSearch] = useState({ identifierType: 'USER_ID', identifier: '', loading: false });
   const [legalHold, setLegalHold] = useState({ action: 'FREEZE', authority: '', courtOrderReference: '', reason: '', holdUntil: '' });
-  const [reversal, setReversal] = useState({ transactionId: FALLBACK.transactions[0].id, recipientOutcome: 'RETURN_FUNDS', supportAgentUserId: '', notes: '' });
+  const [gdprErasure, setGdprErasure] = useState({ requestReference: '', reason: '' });
+  const [transactionRecordQuery, setTransactionRecordQuery] = useState({ identifierType: 'USER_ID', identifier: '', startDate: '', endDate: '', purpose: 'Government request', authorityReference: '' });
+  const [transactionRecord, setTransactionRecord] = useState(null);
+  const [reversal, setReversal] = useState({ transactionId: '', recipientOutcome: 'RETURN_FUNDS', supportAgentUserId: '', notes: '' });
   const [merchantApproval, setMerchantApproval] = useState({ status: 'ACTIVE', kycStatus: 'VERIFIED', feePercent: '1.5' });
 
   const token = session?.token;
@@ -216,36 +188,22 @@ function App() {
     if (!token) return;
     setLoading(true);
     try {
-      const [metricResult, txResult, userResult, webhookResult, merchantMetricResult, merchantResult] = await Promise.allSettled([
+      const [metricData, txData, webhookData, merchantMetricData, merchantData] = await Promise.all([
         api('/api/admin/metrics'),
         api(`/api/admin/transactions?size=50${statusFilter ? `&status=${encodeURIComponent(statusFilter)}` : ''}`),
-        api('/api/admin/users?size=50'),
         api('/api/admin/webhooks/failed?size=20'),
         api('/api/admin/merchants/metrics'),
         api('/api/admin/merchants?size=100'),
       ]);
-      const metricData = valueOr(metricResult, FALLBACK.metrics);
-      const txData = valueOr(txResult, { content: FALLBACK.transactions });
-      const userData = valueOr(userResult, { content: FALLBACK.users });
-      const webhookData = valueOr(webhookResult, { content: FALLBACK.webhooks });
-      const merchantMetricData = valueOr(merchantMetricResult, FALLBACK.merchantMetrics);
-      const merchantData = valueOr(merchantResult, { content: FALLBACK.merchants });
-      setMetrics({ ...FALLBACK.metrics, ...metricData });
+      setMetrics({ ...EMPTY_STATE.metrics, ...metricData });
       setTransactions(txData.content || []);
-      setUsers(userData.content || []);
       setWebhooks(webhookData.content || []);
-      setMerchantMetrics({ ...FALLBACK.merchantMetrics, ...merchantMetricData });
+      setMerchantMetrics({ ...EMPTY_STATE.merchantMetrics, ...merchantMetricData });
       setMerchants(merchantData.content || []);
-      setSelectedUser((current) => (userData.content || [])[0] || current);
       setSelectedMerchant((current) => (merchantData.content || [])[0] || current);
       setApiMode('Live');
-      const failures = [metricResult, txResult, userResult, webhookResult, merchantMetricResult, merchantResult]
-        .filter((result) => result.status === 'rejected');
-      if (failures.length) {
-        setToast(`${failures.length} admin endpoint${failures.length > 1 ? 's are' : ' is'} unavailable on the current backend. Showing fallback data for those panels.`);
-      }
     } catch (error) {
-      setApiMode('Fallback');
+      setApiMode('Error');
       setToast(readableFetchError(error));
     } finally {
       setLoading(false);
@@ -310,18 +268,83 @@ function App() {
 
   const submitLegalHold = async (event) => {
     event.preventDefault();
-    if (!selectedUser?.id) return;
+    if (!selectedUser?.userId) return;
     try {
       const body = {
         ...legalHold,
         holdUntil: legalHold.holdUntil ? new Date(legalHold.holdUntil).toISOString().replace('Z', '') : null,
       };
-      const result = await api(`/api/admin/users/${selectedUser.id}/legal-hold`, {
+      const result = await api(`/api/admin/users/${selectedUser.userId}/legal-hold`, {
         method: 'POST',
         body: JSON.stringify(body),
       });
-      setUsers((items) => items.map((user) => (user.id === selectedUser.id ? { ...user, accountStatus: result.accountStatus, legalHoldAuthority: result.authority, legalHoldReference: result.courtOrderReference } : user)));
-      setToast(`Legal hold updated for ${selectedUser.fullName || selectedUser.email}`);
+      setSelectedUser((user) => ({ ...user, accountStatus: result.accountStatus, legalHold: { authority: result.authority, reference: result.courtOrderReference, until: result.holdUntil } }));
+      setToast(`Legal hold updated for user #${selectedUser.userId}`);
+    } catch (error) {
+      setToast(readableFetchError(error));
+    }
+  };
+
+  const searchUser = async (event) => {
+    event.preventDefault();
+    setUserSearch((state) => ({ ...state, loading: true }));
+    setSelectedUser(null);
+    try {
+      const params = new URLSearchParams({
+        identifierType: userSearch.identifierType,
+        identifier: userSearch.identifier.trim(),
+      });
+      const result = await api(`/api/admin/users/search?${params.toString()}`);
+      setSelectedUser(result);
+      setTransactionRecordQuery((state) => ({
+        ...state,
+        identifierType: userSearch.identifierType,
+        identifier: userSearch.identifier.trim(),
+      }));
+      setToast(`User #${result.userId} found`);
+    } catch (error) {
+      setToast(readableFetchError(error));
+    } finally {
+      setUserSearch((state) => ({ ...state, loading: false }));
+    }
+  };
+
+  const submitGdprErasure = async (event) => {
+    event.preventDefault();
+    if (!selectedUser?.userId) return;
+    try {
+      const result = await api('/api/admin/users/gdpr-erasure', {
+        method: 'POST',
+        body: JSON.stringify({
+          identifierType: 'USER_ID',
+          identifier: String(selectedUser.userId),
+          requestReference: gdprErasure.requestReference,
+          reason: gdprErasure.reason,
+        }),
+      });
+      setSelectedUser((user) => ({ ...user, accountStatus: result.status, kycStatus: 'ERASED' }));
+      setToast(result.message || `GDPR erasure recorded for user #${result.userId}`);
+    } catch (error) {
+      setToast(readableFetchError(error));
+    }
+  };
+
+  const fetchTransactionRecord = async (event) => {
+    event.preventDefault();
+    try {
+      const params = new URLSearchParams({
+        identifierType: transactionRecordQuery.identifierType,
+        identifier: transactionRecordQuery.identifier.trim(),
+        startDate: transactionRecordQuery.startDate,
+        endDate: transactionRecordQuery.endDate,
+        purpose: transactionRecordQuery.purpose,
+      });
+      if (transactionRecordQuery.authorityReference.trim()) {
+        params.set('authorityReference', transactionRecordQuery.authorityReference.trim());
+      }
+      const result = await api(`/api/admin/transaction-record?${params.toString()}`);
+      setTransactionRecord(result);
+      setToast(`Transaction record generated with ${result.recordCount} rows`);
     } catch (error) {
       setToast(readableFetchError(error));
     }
@@ -357,11 +380,6 @@ function App() {
     return transactions.filter((item) => [item.id, item.transactionCode, item.userId, item.type, item.provider, item.status, item.routeGroup].join(' ').toLowerCase().includes(q));
   }, [query, transactions]);
 
-  const filteredUsers = useMemo(() => {
-    const q = query.toLowerCase();
-    return users.filter((item) => [item.id, item.fullName, item.email, item.accountNumber, item.kycStatus, item.accountStatus].join(' ').toLowerCase().includes(q));
-  }, [query, users]);
-
   const filteredMerchants = useMemo(() => {
     const q = query.toLowerCase();
     return merchants.filter((item) => [item.id, item.userId, item.businessName, item.businessEmail, item.publicKey, item.status, item.kycStatus, item.webhookUrl].join(' ').toLowerCase().includes(q));
@@ -370,10 +388,8 @@ function App() {
   const riskSignals = useMemo(() => {
     const failed = transactions.filter((item) => item.status === 'FAILED').length;
     const pending = transactions.filter((item) => ['PENDING', 'PROCESSING'].includes(item.status)).length;
-    const legalHoldUsers = users.filter((user) => ['FROZEN', 'BLOCKED'].includes(user.accountStatus)).length;
-    const missingKyc = users.filter((user) => user.kycStatus !== 'VERIFIED').length;
-    return { failed, pending, legalHoldUsers, missingKyc };
-  }, [transactions, users]);
+    return { failed, pending };
+  }, [transactions]);
 
   if (!token) {
     return (
@@ -435,7 +451,7 @@ function App() {
           </div>
           <label className="global-search">
             <Icon name="search" />
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search users, transactions, rails, cases" />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search transactions, merchants, rails, cases" />
           </label>
           <button className="secondary-action" onClick={loadAdminData} disabled={loading} type="button">
             <Icon name="refresh" /> {loading ? 'Refreshing' : 'Refresh'}
@@ -452,10 +468,10 @@ function App() {
         {activeView === 'command' && (
           <section className="view-stack">
             <div className="metric-grid">
-              <Metric label="Users" value={Number(metrics.totalUsers || 0).toLocaleString()} detail={`${riskSignals.missingKyc} need KYC review`} tone="green" />
+              <Metric label="Users" value={Number(metrics.totalUsers || 0).toLocaleString()} detail="Aggregate only; use lawful lookup for details" tone="green" />
               <Metric label="Transactions" value={Number(metrics.totalTransactions || 0).toLocaleString()} detail={`${metrics.successRate || 0}% success rate`} tone="blue" />
               <Metric label="Pending Ops" value={Number(riskSignals.pending).toLocaleString()} detail="Pending and processing flows" tone="amber" />
-              <Metric label="Legal Holds" value={Number(riskSignals.legalHoldUsers).toLocaleString()} detail="Frozen or blocked accounts" tone="red" />
+              <Metric label="Admin Search" value="Scoped" detail="Lookup by user ID, account number, or KYC reference" tone="red" />
             </div>
             <div className="two-column">
               <Panel title="Transaction Volume" subtitle="Seven day completed volume and transaction count">
@@ -503,21 +519,59 @@ function App() {
 
         {activeView === 'customers' && (
           <section className="view-stack">
-            <UserTable items={filteredUsers} selectedId={selectedUser?.id} onSelect={setSelectedUser} />
-            <Panel title="Legal Hold Control" subtitle="Freeze, block, or clear account restrictions for lawful requests">
-              <div className="selected-user">
-                <strong>{selectedUser?.fullName || 'Select a user'}</strong>
-                <span>{selectedUser?.email}</span>
-                <Badge status={selectedUser?.accountStatus || 'NONE'} />
-              </div>
+            <div className="metric-grid">
+              <Metric label="Total users" value={Number(metrics.totalUsers || 0).toLocaleString()} detail="No customer directory exposed" tone="green" />
+              <Metric label="Lookup mode" value="Smart" detail="User ID, account number, or KYC reference" tone="blue" />
+              <Metric label="GDPR action" value="Anonymize" detail="PII removed, financial records retained" tone="amber" />
+              <Metric label="Records" value="Scoped" detail="Identifier and date range required" tone="red" />
+            </div>
+
+            <Panel title="Smart User Lookup" subtitle="Search only with a specific identifier and operational purpose">
+              <form className="form-grid" onSubmit={searchUser}>
+                <label>Identifier type<select value={userSearch.identifierType} onChange={(event) => setUserSearch((state) => ({ ...state, identifierType: event.target.value }))}><option value="USER_ID">User ID</option><option value="ACCOUNT_NUMBER">NylePay account number</option><option value="KYC_REFERENCE">KYC reference</option></select></label>
+                <label>Identifier<input value={userSearch.identifier} onChange={(event) => setUserSearch((state) => ({ ...state, identifier: event.target.value }))} placeholder="Exact ID, account number, or KYC reference" required /></label>
+                <button className="primary-action" type="submit" disabled={userSearch.loading}>{userSearch.loading ? 'Searching' : 'Search user'}</button>
+              </form>
+              {selectedUser && <PrivacyUserResult user={selectedUser} />}
+            </Panel>
+
+            <Panel title="Legal Hold Control" subtitle="Freeze, block, or release account restrictions for lawful requests">
+              {selectedUser ? (
+                <div className="selected-user">
+                  <strong>User #{selectedUser.userId}</strong>
+                  <span>{selectedUser.emailMasked || 'Email hidden'}</span>
+                  <Badge status={selectedUser.accountStatus || 'NONE'} />
+                </div>
+              ) : <p className="muted">Search for a user before applying account restrictions.</p>}
               <form className="form-grid" onSubmit={submitLegalHold}>
-                <label>Action<select value={legalHold.action} onChange={(event) => setLegalHold((state) => ({ ...state, action: event.target.value }))}><option value="FREEZE">Freeze</option><option value="BLOCK">Block</option><option value="CLEAR">Clear hold</option></select></label>
+                <label>Action<select value={legalHold.action} onChange={(event) => setLegalHold((state) => ({ ...state, action: event.target.value }))}><option value="FREEZE">Freeze</option><option value="BLOCK">Block</option><option value="RELEASE">Release hold</option></select></label>
                 <label>Authority<input value={legalHold.authority} onChange={(event) => setLegalHold((state) => ({ ...state, authority: event.target.value }))} placeholder="Court, ODPC, CBK, KRA" required /></label>
                 <label>Court or case reference<input value={legalHold.courtOrderReference} onChange={(event) => setLegalHold((state) => ({ ...state, courtOrderReference: event.target.value }))} required /></label>
                 <label>Hold until<input type="datetime-local" value={legalHold.holdUntil} onChange={(event) => setLegalHold((state) => ({ ...state, holdUntil: event.target.value }))} /></label>
                 <label className="wide">Reason<textarea value={legalHold.reason} onChange={(event) => setLegalHold((state) => ({ ...state, reason: event.target.value }))} required /></label>
-                <button className="primary-action" type="submit" disabled={!selectedUser?.id}>Update legal hold</button>
+                <button className="primary-action" type="submit" disabled={!selectedUser?.userId}>Update legal hold</button>
               </form>
+            </Panel>
+
+            <Panel title="GDPR Erasure" subtitle="Remove direct personal identifiers while retaining required financial/audit records">
+              <form className="form-grid" onSubmit={submitGdprErasure}>
+                <label>Request reference<input value={gdprErasure.requestReference} onChange={(event) => setGdprErasure((state) => ({ ...state, requestReference: event.target.value }))} placeholder="DSR ticket, email ref, or legal basis" required /></label>
+                <label className="wide">Reason<textarea value={gdprErasure.reason} onChange={(event) => setGdprErasure((state) => ({ ...state, reason: event.target.value }))} placeholder="Identity verified, lawful retention reviewed, erasure approved by..." required /></label>
+                <button className="primary-action" type="submit" disabled={!selectedUser?.userId}>Record GDPR erasure</button>
+              </form>
+            </Panel>
+
+            <Panel title="Transaction Record" subtitle="Produce a scoped record for government, court, regulator, or user data-access requests">
+              <form className="form-grid" onSubmit={fetchTransactionRecord}>
+                <label>Identifier type<select value={transactionRecordQuery.identifierType} onChange={(event) => setTransactionRecordQuery((state) => ({ ...state, identifierType: event.target.value }))}><option value="USER_ID">User ID</option><option value="ACCOUNT_NUMBER">NylePay account number</option><option value="KYC_REFERENCE">KYC reference</option></select></label>
+                <label>Identifier<input value={transactionRecordQuery.identifier} onChange={(event) => setTransactionRecordQuery((state) => ({ ...state, identifier: event.target.value }))} required /></label>
+                <label>Start date<input type="date" value={transactionRecordQuery.startDate} onChange={(event) => setTransactionRecordQuery((state) => ({ ...state, startDate: event.target.value }))} required /></label>
+                <label>End date<input type="date" value={transactionRecordQuery.endDate} onChange={(event) => setTransactionRecordQuery((state) => ({ ...state, endDate: event.target.value }))} required /></label>
+                <label>Purpose<input value={transactionRecordQuery.purpose} onChange={(event) => setTransactionRecordQuery((state) => ({ ...state, purpose: event.target.value }))} required /></label>
+                <label>Authority reference<input value={transactionRecordQuery.authorityReference} onChange={(event) => setTransactionRecordQuery((state) => ({ ...state, authorityReference: event.target.value }))} placeholder="Court order, CBK, ODPC, or support case" /></label>
+                <button className="primary-action" type="submit">Generate record</button>
+              </form>
+              {transactionRecord && <TransactionRecordSummary record={transactionRecord} />}
             </Panel>
           </section>
         )}
@@ -591,7 +645,7 @@ function App() {
           <section className="view-stack">
             <div className="metric-grid">
               <Metric label="GDPR/DSR cases" value={gdprRequests.length} detail="Export, erasure, rectification" tone="blue" />
-              <Metric label="KYC exceptions" value={riskSignals.missingKyc} detail="Pending or rejected identity" tone="amber" />
+              <Metric label="KYC exceptions" value="Scoped" detail="Use smart lookup for user-specific review" tone="amber" />
               <Metric label="Retention checks" value="98%" detail="Data lifecycle coverage" tone="green" />
               <Metric label="Audit gaps" value="2" detail="Manual review required" tone="red" />
             </div>
@@ -630,7 +684,7 @@ function App() {
               <Metric label="Failed transactions" value={riskSignals.failed} detail="Requires provider review" tone="red" />
               <Metric label="Pending transactions" value={riskSignals.pending} detail="Check stale pending sweep" tone="amber" />
               <Metric label="Failed webhooks" value={webhooks.length} detail="Merchant notification risk" tone="red" />
-              <Metric label="Blocked/Frozen users" value={riskSignals.legalHoldUsers} detail="Access restrictions" tone="blue" />
+              <Metric label="User privacy" value="Scoped" detail="No broad customer directory" tone="blue" />
             </div>
             <Panel title="Route Risk" subtitle="Source and destination rail combinations currently under watch">
               <div className="route-grid">
@@ -728,24 +782,53 @@ function TransactionTable({ items, onUpdateStatus, onPick }) {
   );
 }
 
-function UserTable({ items, selectedId, onSelect }) {
+function PrivacyUserResult({ user }) {
   return (
-    <div className="table-wrap">
-      <table>
-        <thead><tr><th>Name</th><th>Account</th><th>KYC</th><th>Account status</th><th>Contact</th><th></th></tr></thead>
-        <tbody>
-          {items.map((item) => (
-            <tr key={item.id} className={selectedId === item.id ? 'selected' : ''}>
-              <td><strong>{item.fullName || 'Unnamed user'}</strong><span>#{item.id}</span></td>
-              <td>{item.accountNumber || 'Pending KYC'}</td>
-              <td><Badge status={item.kycStatus} /></td>
-              <td><Badge status={item.accountStatus} /></td>
-              <td><span>{item.email}</span><span>{item.mpesaNumber || 'No phone'}</span></td>
-              <td><button type="button" onClick={() => onSelect(item)}>Select</button></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="privacy-result">
+      <Info label="User ID" value={`#${user.userId}`} />
+      <Info label="Account status" value={user.accountStatus || 'UNKNOWN'} />
+      <Info label="KYC status" value={user.kycStatus || 'UNKNOWN'} />
+      <Info label="Account number" value={user.accountNumberMasked || 'Not exposed'} />
+      <Info label="Email" value={user.emailMasked || 'Not exposed'} />
+      <Info label="M-Pesa" value={user.mpesaMasked || 'Not exposed'} />
+      <Info label="Bank account" value={user.hasBankAccount ? 'Present' : 'Not present'} />
+      <Info label="Crypto address" value={user.hasCryptoAddress ? 'Present' : 'Not present'} />
+    </div>
+  );
+}
+
+function TransactionRecordSummary({ record }) {
+  return (
+    <div className="record-result">
+      <div className="settings-grid">
+        <Info label="Generated" value={shortDate(record.generatedAt)} />
+        <Info label="Purpose" value={record.purpose} />
+        <Info label="Authority reference" value={record.authorityReference || 'Not supplied'} />
+        <Info label="Rows" value={Number(record.recordCount || 0).toLocaleString()} />
+      </div>
+      <div className="three-column compact">
+        <Breakdown title="Record Status" data={record.statusBreakdown} />
+        <Breakdown title="Record Types" data={record.typeBreakdown} />
+        <Breakdown title="Record Volume" data={record.volumeByCurrency} currency />
+      </div>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>Code</th><th>Time</th><th>Type</th><th>Provider</th><th>Amount</th><th>Status</th><th>Route</th></tr></thead>
+          <tbody>
+            {(record.transactions || []).map((item) => (
+              <tr key={item.transactionId}>
+                <td><strong>{item.transactionCode || `#${item.transactionId}`}</strong><span>{item.externalId || 'No external id'}</span></td>
+                <td>{shortDate(item.timestamp)}</td>
+                <td>{item.type}</td>
+                <td>{item.provider}</td>
+                <td>{money(item.amount, item.currency)}</td>
+                <td><Badge status={item.status} /></td>
+                <td><span>{item.sourceRail || 'SOURCE'}</span><span>{item.destinationRail || item.routeGroup || 'DESTINATION'}</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

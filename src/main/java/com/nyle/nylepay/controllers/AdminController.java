@@ -10,10 +10,12 @@ import com.nyle.nylepay.services.TransactionService;
 import com.nyle.nylepay.services.UserService;
 import com.nyle.nylepay.services.merchant.WebhookDeliveryService;
 import jakarta.validation.Valid;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.Map;
 
 @RestController
@@ -100,13 +102,10 @@ public class AdminController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         try {
-            var users = adminService.getAllUsers(page, size);
-            return ResponseEntity.ok(ApiResponse.success("Users retrieved", Map.of(
-                    "content", users.getContent(),
-                    "totalPages", users.getTotalPages(),
-                    "totalElements", users.getTotalElements(),
-                    "page", page,
-                    "size", size)));
+            var metrics = adminService.getDashboardMetrics();
+            return ResponseEntity.ok(ApiResponse.success("User aggregate retrieved", Map.of(
+                    "totalUsers", metrics.getOrDefault("totalUsers", 0),
+                    "message", "User directory listing is disabled. Use /api/admin/users/search with a specific identifier.")));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
         }
@@ -116,8 +115,53 @@ public class AdminController {
     public ResponseEntity<ApiResponse<Map<String, Object>>> getUserDetail(
             @PathVariable Long userId) {
         try {
-            var detail = adminService.getUserDetail(userId);
+            var detail = adminService.searchUserPrivacySafe("USER_ID", String.valueOf(userId));
             return ResponseEntity.ok(ApiResponse.success("User detail retrieved", detail));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @GetMapping("/users/search")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> searchUser(
+            @RequestParam(required = false) String identifierType,
+            @RequestParam String identifier) {
+        try {
+            return ResponseEntity.ok(ApiResponse.success(
+                    "User lookup completed",
+                    adminService.searchUserPrivacySafe(identifierType, identifier)));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @PostMapping("/users/gdpr-erasure")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> eraseUserForGdpr(
+            @RequestBody Map<String, Object> body) {
+        try {
+            Map<String, Object> result = adminService.eraseUserForGdpr(
+                    asString(body.get("identifierType")),
+                    asString(body.get("identifier")),
+                    asString(body.get("requestReference")),
+                    asString(body.get("reason")));
+            return ResponseEntity.ok(ApiResponse.success("GDPR erasure recorded", result));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @GetMapping("/transaction-record")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> getTransactionRecord(
+            @RequestParam(required = false) String identifierType,
+            @RequestParam String identifier,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            @RequestParam String purpose,
+            @RequestParam(required = false) String authorityReference) {
+        try {
+            Map<String, Object> result = adminService.getTransactionRecord(
+                    identifierType, identifier, startDate, endDate, purpose, authorityReference);
+            return ResponseEntity.ok(ApiResponse.success("Transaction record generated", result));
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
         }
