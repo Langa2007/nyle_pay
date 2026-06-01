@@ -3,6 +3,7 @@ package com.nyle.nylepay.controllers;
 import com.nyle.nylepay.dto.ApiResponse;
 import com.nyle.nylepay.dto.LegalHoldRequest;
 import com.nyle.nylepay.dto.ReversalResolutionRequest;
+import com.nyle.nylepay.models.Merchant;
 import com.nyle.nylepay.models.User;
 import com.nyle.nylepay.services.AdminService;
 import com.nyle.nylepay.services.TransactionService;
@@ -12,6 +13,7 @@ import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.math.BigDecimal;
 import java.util.Map;
 
 @RestController
@@ -121,6 +123,70 @@ public class AdminController {
         }
     }
 
+    // MERCHANT + API OPERATIONS
+    @GetMapping("/merchants/metrics")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> getMerchantMetrics() {
+        try {
+            return ResponseEntity.ok(ApiResponse.success(
+                    "Merchant API metrics retrieved",
+                    adminService.getMerchantMetrics()));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @GetMapping("/merchants")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> getMerchants(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size,
+            @RequestParam(required = false) String status) {
+        try {
+            var merchants = adminService.getAllMerchants(page, size, status);
+            return ResponseEntity.ok(ApiResponse.success("Merchants retrieved", Map.of(
+                    "content", merchants.getContent(),
+                    "totalPages", merchants.getTotalPages(),
+                    "totalElements", merchants.getTotalElements(),
+                    "page", page,
+                    "size", size)));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @GetMapping("/merchants/{merchantId}")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> getMerchantDetail(@PathVariable Long merchantId) {
+        try {
+            return ResponseEntity.ok(ApiResponse.success(
+                    "Merchant detail retrieved",
+                    adminService.getMerchantDetail(merchantId)));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
+    @PostMapping("/merchants/{merchantId}/approval")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> updateMerchantApproval(
+            @PathVariable Long merchantId,
+            @RequestBody Map<String, Object> body) {
+        try {
+            BigDecimal feePercent = body.get("feePercent") != null
+                    ? new BigDecimal(body.get("feePercent").toString())
+                    : null;
+            Merchant merchant = adminService.updateMerchantApproval(
+                    merchantId,
+                    asString(body.get("status")),
+                    asString(body.get("kycStatus")),
+                    feePercent);
+            return ResponseEntity.ok(ApiResponse.success("Merchant approval updated", Map.of(
+                    "merchantId", merchant.getId(),
+                    "status", merchant.getStatus(),
+                    "kycStatus", merchant.getKycStatus(),
+                    "feePercent", merchant.getFeePercent())));
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
+        }
+    }
+
     @PostMapping("/users/{userId}/legal-hold")
     public ResponseEntity<ApiResponse<Map<String, Object>>> applyLegalHold(
             @PathVariable Long userId,
@@ -170,5 +236,9 @@ public class AdminController {
         } catch (Exception e) {
             return ResponseEntity.badRequest().body(ApiResponse.error(e.getMessage()));
         }
+    }
+
+    private String asString(Object value) {
+        return value == null ? null : value.toString();
     }
 }

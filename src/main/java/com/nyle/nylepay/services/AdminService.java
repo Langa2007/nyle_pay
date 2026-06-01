@@ -2,8 +2,12 @@ package com.nyle.nylepay.services;
 
 import com.nyle.nylepay.models.Transaction;
 import com.nyle.nylepay.models.User;
+import com.nyle.nylepay.models.Merchant;
+import com.nyle.nylepay.repositories.CheckoutSessionRepository;
+import com.nyle.nylepay.repositories.MerchantRepository;
 import com.nyle.nylepay.repositories.TransactionRepository;
 import com.nyle.nylepay.repositories.UserRepository;
+import com.nyle.nylepay.repositories.WebhookDeliveryLogRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -19,11 +23,20 @@ public class AdminService {
 
     private final UserRepository userRepository;
     private final TransactionRepository transactionRepository;
+    private final MerchantRepository merchantRepository;
+    private final CheckoutSessionRepository checkoutSessionRepository;
+    private final WebhookDeliveryLogRepository webhookDeliveryLogRepository;
 
     public AdminService(UserRepository userRepository,
-                        TransactionRepository transactionRepository) {
+                        TransactionRepository transactionRepository,
+                        MerchantRepository merchantRepository,
+                        CheckoutSessionRepository checkoutSessionRepository,
+                        WebhookDeliveryLogRepository webhookDeliveryLogRepository) {
         this.userRepository = userRepository;
         this.transactionRepository = transactionRepository;
+        this.merchantRepository = merchantRepository;
+        this.checkoutSessionRepository = checkoutSessionRepository;
+        this.webhookDeliveryLogRepository = webhookDeliveryLogRepository;
     }
 
     public Map<String, Object> getDashboardMetrics() {
@@ -124,5 +137,86 @@ public class AdminService {
                 .toList());
 
         return detail;
+    }
+
+    public Map<String, Object> getMerchantMetrics() {
+        List<Merchant> merchants = merchantRepository.findAll();
+
+        Map<String, Long> statusBreakdown = new LinkedHashMap<>();
+        BigDecimal pendingSettlement = BigDecimal.ZERO;
+        for (Merchant merchant : merchants) {
+            statusBreakdown.merge(statusOf(merchant), 1L, Long::sum);
+            if (merchant.getPendingSettlement() != null) {
+                pendingSettlement = pendingSettlement.add(merchant.getPendingSettlement());
+            }
+        }
+
+        Map<String, Object> metrics = new LinkedHashMap<>();
+        metrics.put("totalMerchants", merchants.size());
+        metrics.put("sandboxMerchants", statusBreakdown.getOrDefault("SANDBOX", 0L));
+        metrics.put("pendingApproval", statusBreakdown.getOrDefault("PENDING", 0L));
+        metrics.put("liveMerchants", statusBreakdown.getOrDefault("ACTIVE", 0L));
+        metrics.put("suspendedMerchants", statusBreakdown.getOrDefault("SUSPENDED", 0L));
+        metrics.put("statusBreakdown", statusBreakdown);
+        metrics.put("checkoutSessions", checkoutSessionRepository.count());
+        metrics.put("failedWebhooks", webhookDeliveryLogRepository.findByStatus(
+                "FAILED", PageRequest.of(0, 1)).getTotalElements());
+        metrics.put("pendingSettlement", pendingSettlement);
+        metrics.put("apiUsers", merchants.stream().filter(m -> m.getEncryptedSecretKey() != null).count());
+        metrics.put("realApiUsers", merchants.stream().filter(m -> "ACTIVE".equals(statusOf(m))).count());
+        metrics.put("sandboxApiUsers", merchants.stream().filter(m -> "SANDBOX".equals(statusOf(m))).count());
+        return metrics;
+    }
+
+    public Page<Merchant> getAllMerchants(int page, int size, String status) {
+        PageRequest pageRequest = PageRequest.of(page, size, Sort.by("createdAt").descending());
+        if (status != null && !status.isBlank()) {
+            return merchantRepository.findByStatus(status, pageRequest);
+        }
+        return merchantRepository.findAll(pageRequest);
+    }
+
+    public Map<String, Object> getMerchantDetail(Long merchantId) {
+        Merchant merchant = merchantRepository.findById(merchantId)
+                .orElseThrow(() -> new RuntimeException("Merchant not found"));
+
+        var sessions = checkoutSessionRepository.findByMerchantIdOrderByCreatedAtDesc(merchantId);
+        Map<String, Long> sessionStatus = new LinkedHashMap<>();
+        BigDecimal completedVolume = BigDecimal.ZERO;
+        for (var session : sessions) {
+            sessionStatus.merge(session.getStatus() != null ? session.getStatus() : "UNKNOWN", 1L, Long::sum);
+            if ("COMPLETED".equals(session.getStatus()) && session.getAmount() != null) {
+                completedVolume = completedVolume.add(session.getAmount());
+            }
+        }
+
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("merchant", merchant);
+        detail.put("checkoutSessions", sessions.size());
+        detail.put("sessionStatus", sessionStatus);
+        detail.put("completedCheckoutVolume", completedVolume);
+        detail.put("failedWebhooks", webhookDeliveryLogRepository.countByMerchantIdAndStatus(merchantId, "FAILED"));
+        detail.put("recentSessions", sessions.stream().limit(10).toList());
+        return detail;
+    }
+
+    public Merchant updateMerchantApproval(Long merchantId, String status, String kycStatus, BigDecimal feePercent) {
+        Merchant merchant = merchantRepository.findById(merchantId)
+                .orElseThrow(() -> new RuntimeException("Merchant not found"));
+
+        if (status != null && !status.isBlank()) {
+            merchant.setStatus(status.toUpperCase(Locale.ROOT));
+        }
+        if (kycStatus != null && !kycStatus.isBlank()) {
+            merchant.setKycStatus(kycStatus.toUpperCase(Locale.ROOT));
+        }
+        if (feePercent != null && feePercent.compareTo(BigDecimal.ZERO) > 0) {
+            merchant.setFeePercent(feePercent);
+        }
+        return merchantRepository.save(merchant);
+    }
+
+    private String statusOf(Merchant merchant) {
+        return merchant.getStatus() != null ? merchant.getStatus().toUpperCase(Locale.ROOT) : "UNKNOWN";
     }
 }

@@ -7,6 +7,7 @@ const NAV_ITEMS = [
   ['command', 'Command', 'dashboard'],
   ['transactions', 'Transactions', 'swap'],
   ['customers', 'Customers', 'users'],
+  ['merchants', 'Merchants/API', 'building'],
   ['compliance', 'Compliance', 'shield'],
   ['government', 'Government', 'building'],
   ['risk', 'Risk', 'pulse'],
@@ -49,6 +50,26 @@ const FALLBACK = {
   webhooks: [
     { id: 87, merchantId: 24, eventId: 'evt_7be2', eventType: 'payment.succeeded', status: 'FAILED', attempts: 6, lastHttpStatus: 503, lastError: 'Merchant endpoint timed out', nextRetryAt: '2026-06-01T10:15:00' },
     { id: 86, merchantId: 19, eventId: 'evt_4ca9', eventType: 'refund.succeeded', status: 'FAILED', attempts: 4, lastHttpStatus: 401, lastError: 'Invalid signature at merchant endpoint', nextRetryAt: '2026-06-01T10:45:00' },
+  ],
+  merchantMetrics: {
+    totalMerchants: 246,
+    sandboxMerchants: 161,
+    pendingApproval: 18,
+    liveMerchants: 59,
+    suspendedMerchants: 8,
+    checkoutSessions: 18420,
+    failedWebhooks: 11,
+    pendingSettlement: 4229100,
+    apiUsers: 220,
+    realApiUsers: 59,
+    sandboxApiUsers: 161,
+    statusBreakdown: { SANDBOX: 161, PENDING: 18, ACTIVE: 59, SUSPENDED: 8 },
+  },
+  merchants: [
+    { id: 24, userId: 7781, businessName: 'Twiga Market', businessEmail: 'payments@twiga.example', publicKey: 'npy_pub_live_twiga', status: 'ACTIVE', kycStatus: 'VERIFIED', feePercent: 1.5, settlementCurrency: 'KES', pendingSettlement: 342000, settlementPhone: '254712345678', settlementBankName: 'KCB', webhookUrl: 'https://twiga.example/nylepay/webhook', createdAt: '2026-05-01T10:20:00' },
+    { id: 25, userId: 1033, businessName: 'Sandbox Workspace', businessEmail: 'dev@example.com', publicKey: 'npy_test_pk_dev', status: 'SANDBOX', kycStatus: 'NONE', feePercent: 1.5, settlementCurrency: 'KES', pendingSettlement: 0, webhookUrl: '', createdAt: '2026-05-22T14:05:00' },
+    { id: 26, userId: 4401, businessName: 'Savannah Logistics', businessEmail: 'ops@savannah.example', publicKey: 'npy_pub_savannah', status: 'PENDING', kycStatus: 'PENDING', feePercent: 1.2, settlementCurrency: 'KES', pendingSettlement: 0, settlementBankName: 'Equity', webhookUrl: 'https://api.savannah.example/hooks/nylepay', createdAt: '2026-05-29T09:12:00' },
+    { id: 27, userId: 8812, businessName: 'Blocked Merchant', businessEmail: 'risk@example.com', publicKey: 'npy_pub_risk', status: 'SUSPENDED', kycStatus: 'REJECTED', feePercent: 2.1, settlementCurrency: 'USD', pendingSettlement: 12900, webhookUrl: 'https://risk.example/webhook', createdAt: '2026-04-17T13:18:00' },
   ],
 };
 
@@ -116,6 +137,10 @@ function readableFetchError(error) {
   return error.message || 'Request failed';
 }
 
+function valueOr(result, fallback) {
+  return result.status === 'fulfilled' ? result.value : fallback;
+}
+
 function money(value, currency = 'KSH') {
   const amount = Number(value || 0);
   return new Intl.NumberFormat('en-KE', {
@@ -132,9 +157,9 @@ function shortDate(value) {
 
 function statusClass(status = '') {
   const normalized = status.toLowerCase();
-  if (['completed', 'active', 'verified', 'delivered'].includes(normalized)) return 'good';
-  if (['pending', 'processing', 'retrying', 'preparing', 'open'].includes(normalized)) return 'watch';
-  if (['failed', 'blocked', 'rejected', 'evidence needed'].includes(normalized)) return 'bad';
+  if (['completed', 'active', 'verified', 'delivered', 'live'].includes(normalized)) return 'good';
+  if (['pending', 'processing', 'retrying', 'preparing', 'open', 'sandbox', 'none'].includes(normalized)) return 'watch';
+  if (['failed', 'blocked', 'rejected', 'evidence needed', 'suspended'].includes(normalized)) return 'bad';
   if (['frozen', 'legal hold active', 'identity check', 'due soon'].includes(normalized)) return 'hold';
   return 'neutral';
 }
@@ -151,10 +176,14 @@ function App() {
   const [transactions, setTransactions] = useState(FALLBACK.transactions);
   const [users, setUsers] = useState(FALLBACK.users);
   const [webhooks, setWebhooks] = useState(FALLBACK.webhooks);
+  const [merchantMetrics, setMerchantMetrics] = useState(FALLBACK.merchantMetrics);
+  const [merchants, setMerchants] = useState(FALLBACK.merchants);
   const [selectedUser, setSelectedUser] = useState(FALLBACK.users[0]);
+  const [selectedMerchant, setSelectedMerchant] = useState(FALLBACK.merchants[0]);
   const [loginState, setLoginState] = useState({ email: '', password: '', loading: false, error: '' });
   const [legalHold, setLegalHold] = useState({ action: 'FREEZE', authority: '', courtOrderReference: '', reason: '', holdUntil: '' });
   const [reversal, setReversal] = useState({ transactionId: FALLBACK.transactions[0].id, recipientOutcome: 'RETURN_FUNDS', supportAgentUserId: '', notes: '' });
+  const [merchantApproval, setMerchantApproval] = useState({ status: 'ACTIVE', kycStatus: 'VERIFIED', feePercent: '1.5' });
 
   const token = session?.token;
 
@@ -187,18 +216,34 @@ function App() {
     if (!token) return;
     setLoading(true);
     try {
-      const [metricData, txData, userData, webhookData] = await Promise.all([
+      const [metricResult, txResult, userResult, webhookResult, merchantMetricResult, merchantResult] = await Promise.allSettled([
         api('/api/admin/metrics'),
         api(`/api/admin/transactions?size=50${statusFilter ? `&status=${encodeURIComponent(statusFilter)}` : ''}`),
         api('/api/admin/users?size=50'),
         api('/api/admin/webhooks/failed?size=20'),
+        api('/api/admin/merchants/metrics'),
+        api('/api/admin/merchants?size=100'),
       ]);
+      const metricData = valueOr(metricResult, FALLBACK.metrics);
+      const txData = valueOr(txResult, { content: FALLBACK.transactions });
+      const userData = valueOr(userResult, { content: FALLBACK.users });
+      const webhookData = valueOr(webhookResult, { content: FALLBACK.webhooks });
+      const merchantMetricData = valueOr(merchantMetricResult, FALLBACK.merchantMetrics);
+      const merchantData = valueOr(merchantResult, { content: FALLBACK.merchants });
       setMetrics({ ...FALLBACK.metrics, ...metricData });
       setTransactions(txData.content || []);
       setUsers(userData.content || []);
       setWebhooks(webhookData.content || []);
+      setMerchantMetrics({ ...FALLBACK.merchantMetrics, ...merchantMetricData });
+      setMerchants(merchantData.content || []);
       setSelectedUser((current) => (userData.content || [])[0] || current);
+      setSelectedMerchant((current) => (merchantData.content || [])[0] || current);
       setApiMode('Live');
+      const failures = [metricResult, txResult, userResult, webhookResult, merchantMetricResult, merchantResult]
+        .filter((result) => result.status === 'rejected');
+      if (failures.length) {
+        setToast(`${failures.length} admin endpoint${failures.length > 1 ? 's are' : ' is'} unavailable on the current backend. Showing fallback data for those panels.`);
+      }
     } catch (error) {
       setApiMode('Fallback');
       setToast(readableFetchError(error));
@@ -292,6 +337,21 @@ function App() {
     }
   };
 
+  const updateMerchantApproval = async (merchantId, updates) => {
+    try {
+      const result = await api(`/api/admin/merchants/${merchantId}/approval`, {
+        method: 'POST',
+        body: JSON.stringify(updates),
+      });
+      setMerchants((items) => items.map((item) => (item.id === merchantId ? { ...item, ...result } : item)));
+      setSelectedMerchant((current) => (current?.id === merchantId ? { ...current, ...result } : current));
+      setToast(`Merchant #${merchantId} updated to ${result.status}`);
+      loadAdminData();
+    } catch (error) {
+      setToast(readableFetchError(error));
+    }
+  };
+
   const filteredTransactions = useMemo(() => {
     const q = query.toLowerCase();
     return transactions.filter((item) => [item.id, item.transactionCode, item.userId, item.type, item.provider, item.status, item.routeGroup].join(' ').toLowerCase().includes(q));
@@ -301,6 +361,11 @@ function App() {
     const q = query.toLowerCase();
     return users.filter((item) => [item.id, item.fullName, item.email, item.accountNumber, item.kycStatus, item.accountStatus].join(' ').toLowerCase().includes(q));
   }, [query, users]);
+
+  const filteredMerchants = useMemo(() => {
+    const q = query.toLowerCase();
+    return merchants.filter((item) => [item.id, item.userId, item.businessName, item.businessEmail, item.publicKey, item.status, item.kycStatus, item.webhookUrl].join(' ').toLowerCase().includes(q));
+  }, [query, merchants]);
 
   const riskSignals = useMemo(() => {
     const failed = transactions.filter((item) => item.status === 'FAILED').length;
@@ -454,6 +519,71 @@ function App() {
                 <button className="primary-action" type="submit" disabled={!selectedUser?.id}>Update legal hold</button>
               </form>
             </Panel>
+          </section>
+        )}
+
+        {activeView === 'merchants' && (
+          <section className="view-stack">
+            <div className="metric-grid">
+              <Metric label="API Users" value={Number(merchantMetrics.apiUsers || 0).toLocaleString()} detail="Merchants with issued API credentials" tone="blue" />
+              <Metric label="Sandbox" value={Number(merchantMetrics.sandboxApiUsers || merchantMetrics.sandboxMerchants || 0).toLocaleString()} detail="Developer test workspaces" tone="amber" />
+              <Metric label="Live APIs" value={Number(merchantMetrics.realApiUsers || merchantMetrics.liveMerchants || 0).toLocaleString()} detail="Approved real-money API users" tone="green" />
+              <Metric label="Go Live Queue" value={Number(merchantMetrics.pendingApproval || 0).toLocaleString()} detail="Production approval review" tone="red" />
+            </div>
+
+            <div className="two-column">
+              <Panel title="Merchant API Estate" subtitle="Sandbox, production, approval, settlement, and webhook health">
+                <div className="settings-grid">
+                  <Info label="Total merchant records" value={Number(merchantMetrics.totalMerchants || 0).toLocaleString()} />
+                  <Info label="Checkout/API sessions" value={Number(merchantMetrics.checkoutSessions || 0).toLocaleString()} />
+                  <Info label="Pending settlement" value={money(merchantMetrics.pendingSettlement || 0, 'KSH')} />
+                  <Info label="Failed webhooks" value={Number(merchantMetrics.failedWebhooks || 0).toLocaleString()} />
+                </div>
+              </Panel>
+              <Breakdown title="Merchant Status" data={merchantMetrics.statusBreakdown} />
+            </div>
+
+            <MerchantTable
+              items={filteredMerchants}
+              selectedId={selectedMerchant?.id}
+              onSelect={(merchant) => {
+                setSelectedMerchant(merchant);
+                setMerchantApproval({
+                  status: merchant.status || 'ACTIVE',
+                  kycStatus: merchant.kycStatus || 'VERIFIED',
+                  feePercent: String(merchant.feePercent || '1.5'),
+                });
+              }}
+              onApprove={(merchant) => updateMerchantApproval(merchant.id, { status: 'ACTIVE', kycStatus: 'VERIFIED', feePercent: merchant.feePercent || 1.5 })}
+              onSuspend={(merchant) => updateMerchantApproval(merchant.id, { status: 'SUSPENDED', kycStatus: merchant.kycStatus || 'PENDING' })}
+            />
+
+            <div className="two-column">
+              <Panel title="Production Approval" subtitle="Approve real API access after business, KYC, settlement, webhook, and risk checks">
+                <div className="selected-user">
+                  <strong>{selectedMerchant?.businessName || 'Select a merchant'}</strong>
+                  <span>{selectedMerchant?.businessEmail}</span>
+                  <Badge status={selectedMerchant?.status || 'NONE'} />
+                </div>
+                <form
+                  className="form-grid"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (selectedMerchant?.id) updateMerchantApproval(selectedMerchant.id, merchantApproval);
+                  }}
+                >
+                  <label>Status<select value={merchantApproval.status} onChange={(event) => setMerchantApproval((state) => ({ ...state, status: event.target.value }))}><option value="ACTIVE">Approve live APIs</option><option value="PENDING">Keep pending</option><option value="SANDBOX">Sandbox only</option><option value="SUSPENDED">Suspend</option></select></label>
+                  <label>KYC<select value={merchantApproval.kycStatus} onChange={(event) => setMerchantApproval((state) => ({ ...state, kycStatus: event.target.value }))}><option value="VERIFIED">Verified</option><option value="PENDING">Pending</option><option value="REJECTED">Rejected</option><option value="NONE">None</option></select></label>
+                  <label>Fee percent<input type="number" min="0.1" step="0.1" value={merchantApproval.feePercent} onChange={(event) => setMerchantApproval((state) => ({ ...state, feePercent: event.target.value }))} /></label>
+                  <label>Public key<input readOnly value={selectedMerchant?.publicKey || 'No key selected'} /></label>
+                  <button className="primary-action" type="submit" disabled={!selectedMerchant?.id}>Save API approval</button>
+                </form>
+              </Panel>
+
+              <Panel title="Approval Checklist" subtitle="Real API activation should only happen after these controls are clear">
+                <Checklist items={['Business registration and beneficial owners reviewed', 'KYC status marked VERIFIED', 'Settlement phone or bank destination verified', 'Webhook URL uses HTTPS and signature validation tested', 'Expected monthly volume and route countries reviewed', 'Sandbox testing history shows valid integration behavior', 'Production public/secret key handling acknowledged']} />
+              </Panel>
+            </div>
           </section>
         )}
 
@@ -614,6 +744,36 @@ function UserTable({ items, selectedId, onSelect }) {
               <td><button type="button" onClick={() => onSelect(item)}>Select</button></td>
             </tr>
           ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function MerchantTable({ items, selectedId, onSelect, onApprove, onSuspend }) {
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead><tr><th>Business</th><th>Mode</th><th>API keys</th><th>Settlement</th><th>Webhook</th><th>Created</th><th>Actions</th></tr></thead>
+        <tbody>
+          {items.map((item) => {
+            const mode = item.status === 'SANDBOX' ? 'Sandbox' : item.status === 'ACTIVE' ? 'Live' : item.status;
+            return (
+              <tr key={item.id} className={selectedId === item.id ? 'selected' : ''}>
+                <td><strong>{item.businessName || 'Sandbox Workspace'}</strong><span>{item.businessEmail || `User #${item.userId}`}</span></td>
+                <td><Badge status={mode} /><span>KYC: {item.kycStatus || 'NONE'}</span></td>
+                <td><span>{item.publicKey || 'No public key'}</span><span>{item.publicKey?.startsWith('npy_test_') ? 'Test credentials' : 'Production credentials'}</span></td>
+                <td><strong>{money(item.pendingSettlement || 0, item.settlementCurrency || 'KSH')}</strong><span>{item.settlementPhone || item.settlementBankName || 'No destination'}</span></td>
+                <td><span>{item.webhookUrl || 'No webhook URL'}</span></td>
+                <td>{shortDate(item.createdAt)}</td>
+                <td className="row-actions">
+                  <button type="button" onClick={() => onSelect(item)}>Review</button>
+                  <button type="button" onClick={() => onApprove(item)}>Approve</button>
+                  <button type="button" onClick={() => onSuspend(item)}>Suspend</button>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
