@@ -23,3 +23,9 @@ npm run dev
 ```
 
 Set `VITE_API_BASE_URL` when the Spring API is running somewhere other than the current origin.
+
+Local development defaults to the Render backend through `.env.development`:
+
+```env
+VITE_API_BASE_URL=https://nyle-pay.onrender.com
+```

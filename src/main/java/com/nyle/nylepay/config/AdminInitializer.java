@@ -33,38 +33,63 @@ public class AdminInitializer implements CommandLineRunner {
 
     @Override
     public void run(String... args) {
-        // Guard: skip entirely if admin credentials are not configured
         if (adminEmail == null || adminEmail.isBlank()
                 || adminPassword == null || adminPassword.isBlank()) {
-            logger.warn("⚠ Admin credentials not configured. Set ADMIN_EMAIL and ADMIN_PASSWORD " +
-                    "environment variables to seed the admin account.");
+            logger.warn("Admin credentials not configured. Set ADMIN_EMAIL and ADMIN_PASSWORD "
+                    + "environment variables to seed the admin account.");
             return;
         }
 
-        // Password strength validation — reject anything under 12 characters
         if (adminPassword.length() < 12) {
-            logger.error("❌ ADMIN_PASSWORD must be at least 12 characters. Admin seeding skipped.");
+            logger.error("ADMIN_PASSWORD must be at least 12 characters. Admin seeding skipped.");
             return;
         }
 
-        if (userRepository.findByEmail(adminEmail).isEmpty()) {
-            User admin = new User();
-            admin.setFullName(adminFullName);
-            admin.setEmail(adminEmail);
-            admin.setPassword(passwordEncoder.encode(adminPassword));
-            admin.setRole("ADMIN");
+        userRepository.findByEmail(adminEmail).ifPresentOrElse(this::syncConfiguredAdmin, this::createConfiguredAdmin);
+    }
 
-            userRepository.save(admin);
-            logger.info("✅ Default admin user created: {}", adminEmail);
-        } else {
-            // Ensure existing account has ADMIN role
-            userRepository.findByEmail(adminEmail).ifPresent(user -> {
-                if (!"ADMIN".equals(user.getRole())) {
-                    user.setRole("ADMIN");
-                    userRepository.save(user);
-                    logger.info("✅ Upgraded existing user to ADMIN: {}", adminEmail);
-                }
-            });
+    private void createConfiguredAdmin() {
+        User admin = new User();
+        admin.setFullName(adminFullName);
+        admin.setEmail(adminEmail);
+        admin.setPassword(passwordEncoder.encode(adminPassword));
+        admin.setRole("ADMIN");
+        admin.setAccountStatus("ACTIVE");
+
+        userRepository.save(admin);
+        logger.info("Default admin user created: {}", adminEmail);
+    }
+
+    private void syncConfiguredAdmin(User user) {
+        boolean changed = false;
+
+        if (!"ADMIN".equals(user.getRole())) {
+            user.setRole("ADMIN");
+            changed = true;
+            logger.info("Upgraded existing user to ADMIN: {}", adminEmail);
+        }
+
+        if (!passwordEncoder.matches(adminPassword, user.getPassword())) {
+            user.setPassword(passwordEncoder.encode(adminPassword));
+            changed = true;
+            logger.info("Synced configured admin password for: {}", adminEmail);
+        }
+
+        if (!"ACTIVE".equalsIgnoreCase(user.getAccountStatus())) {
+            user.setAccountStatus("ACTIVE");
+            changed = true;
+            logger.info("Reactivated configured admin account: {}", adminEmail);
+        }
+
+        if (user.getFailedLoginAttempts() > 0 || user.getLockoutUntil() != null) {
+            user.setFailedLoginAttempts(0);
+            user.setLockoutUntil(null);
+            changed = true;
+            logger.info("Cleared admin login lockout state for: {}", adminEmail);
+        }
+
+        if (changed) {
+            userRepository.save(user);
         }
     }
 }

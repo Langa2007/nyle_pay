@@ -136,6 +136,17 @@ textarea {
   line-height: 1.55;
 }
 
+.api-hint {
+  margin: 16px 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: #101316;
+  color: var(--muted);
+  padding: 10px 12px;
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+
 .login-form,
 .form-grid {
   display: grid;

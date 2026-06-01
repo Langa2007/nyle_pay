@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || window.location.origin).replace(/\/$/, '');
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 const SESSION_KEY = 'nylepay_admin_session';
 
 const NAV_ITEMS = [
@@ -92,6 +92,30 @@ function readSession() {
   }
 }
 
+function apiUrl(path) {
+  return `${API_BASE}${path}`;
+}
+
+async function parseResponse(res) {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {
+      success: false,
+      message: `Expected JSON from ${res.url}, got ${res.status} ${res.statusText}. Check that the Spring API is running and Vite is proxying /api.`,
+    };
+  }
+}
+
+function readableFetchError(error) {
+  if (error instanceof TypeError) {
+    return 'Cannot reach the NylePay API. Start the Spring backend on port 8080 or set VITE_API_BASE_URL / VITE_API_PROXY_TARGET.';
+  }
+  return error.message || 'Request failed';
+}
+
 function money(value, currency = 'KSH') {
   const amount = Number(value || 0);
   return new Intl.NumberFormat('en-KE', {
@@ -140,7 +164,7 @@ function App() {
   };
 
   const api = async (path, options = {}) => {
-    const res = await fetch(`${API_BASE}${path}`, {
+    const res = await fetch(apiUrl(path), {
       ...options,
       headers: {
         'Content-Type': 'application/json',
@@ -148,7 +172,7 @@ function App() {
         ...options.headers,
       },
     });
-    const json = await res.json().catch(() => ({}));
+    const json = await parseResponse(res);
     if (res.status === 401 || res.status === 403) {
       logout();
       throw new Error('Session expired');
@@ -177,7 +201,7 @@ function App() {
       setApiMode('Live');
     } catch (error) {
       setApiMode('Fallback');
-      setToast(error.message || 'Using fallback data');
+      setToast(readableFetchError(error));
     } finally {
       setLoading(false);
     }
@@ -192,18 +216,21 @@ function App() {
     event.preventDefault();
     setLoginState((state) => ({ ...state, loading: true, error: '' }));
     try {
-      const res = await fetch(`${API_BASE}/api/auth/login`, {
+      const res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: loginState.email, password: loginState.password }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) throw new Error(json.message || 'Invalid credentials');
+      const json = await parseResponse(res);
+      if (!res.ok || !json.success) {
+        const prefix = res.status === 404 ? 'Admin API route not found.' : `Login failed (${res.status}).`;
+        throw new Error(`${prefix} ${json.message || 'Check backend URL and credentials.'}`);
+      }
       const nextSession = { ...json.data, signedInAt: new Date().toISOString() };
       sessionStorage.setItem(SESSION_KEY, JSON.stringify(nextSession));
       setSession(nextSession);
     } catch (error) {
-      setLoginState((state) => ({ ...state, error: error.message }));
+      setLoginState((state) => ({ ...state, error: readableFetchError(error) }));
     } finally {
       setLoginState((state) => ({ ...state, loading: false }));
     }
@@ -215,7 +242,7 @@ function App() {
       setTransactions((items) => items.map((item) => (item.id === id ? { ...item, status } : item)));
       setToast(`Transaction #${id} marked ${status}`);
     } catch (error) {
-      setToast(error.message);
+      setToast(readableFetchError(error));
     }
   };
 
@@ -232,7 +259,7 @@ function App() {
       });
       setToast(`Reversal review recorded for #${reversal.transactionId}`);
     } catch (error) {
-      setToast(error.message);
+      setToast(readableFetchError(error));
     }
   };
 
@@ -251,7 +278,7 @@ function App() {
       setUsers((items) => items.map((user) => (user.id === selectedUser.id ? { ...user, accountStatus: result.accountStatus, legalHoldAuthority: result.authority, legalHoldReference: result.courtOrderReference } : user)));
       setToast(`Legal hold updated for ${selectedUser.fullName || selectedUser.email}`);
     } catch (error) {
-      setToast(error.message);
+      setToast(readableFetchError(error));
     }
   };
 
@@ -261,7 +288,7 @@ function App() {
       setWebhooks((items) => items.map((item) => (item.id === id ? { ...item, status: 'RETRYING', attempts: Number(item.attempts || 0) + 1 } : item)));
       setToast(`Webhook retry queued for #${id}`);
     } catch (error) {
-      setToast(error.message);
+      setToast(readableFetchError(error));
     }
   };
 
@@ -291,6 +318,7 @@ function App() {
           <p className="eyebrow">NylePay Admin</p>
           <h1 id="login-title">Operations console</h1>
           <p className="muted">Sign in with an admin account to oversee compliance, government requests, transaction volume, customers, webhooks, and operational risk.</p>
+          <p className="api-hint">API: {API_BASE || '/api through Vite proxy to http://localhost:8080'}</p>
           <form className="login-form" onSubmit={handleLogin}>
             <label>
               Admin email
@@ -498,7 +526,7 @@ function App() {
           <section className="view-stack">
             <Panel title="Console Configuration" subtitle="Runtime details for the current browser session">
               <div className="settings-grid">
-                <Info label="API base" value={API_BASE} />
+                <Info label="API base" value={API_BASE || '/api through Vite proxy to http://localhost:8080'} />
                 <Info label="Signed in as" value={session.email || session.fullName || 'Admin'} />
                 <Info label="Session storage" value="Browser tab only" />
                 <Info label="Data mode" value={apiMode} />
