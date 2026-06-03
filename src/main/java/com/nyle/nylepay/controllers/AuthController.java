@@ -124,21 +124,22 @@ public class AuthController {
             @Valid @RequestBody LoginRequest request,
             jakarta.servlet.http.HttpServletRequest httpServletRequest) {
 
-        Optional<User> userOpt = userService.getUserByEmail(request.getEmail());
-        if (userOpt.isPresent()) {
-            User user = userOpt.get();
-            if (user.getAccountStatus() != null && !"ACTIVE".equalsIgnoreCase(user.getAccountStatus())) {
-                return ResponseEntity.status(423)
-                        .body(ApiResponse.error("Account is " + user.getAccountStatus()
-                                + ". Please contact NylePay support."));
-            }
-            if (userService.isLocked(user)) {
-                return ResponseEntity.status(423) // Locked
-                        .body(ApiResponse.error("Account is locked due to too many failed attempts. Try again later."));
-            }
-        }
-
+        Optional<User> userOpt = Optional.empty();
         try {
+            userOpt = userService.getUserByEmail(request.getEmail());
+            if (userOpt.isPresent()) {
+                User user = userOpt.get();
+                if (user.getAccountStatus() != null && !"ACTIVE".equalsIgnoreCase(user.getAccountStatus())) {
+                    return ResponseEntity.status(423)
+                            .body(ApiResponse.error("Account is " + user.getAccountStatus()
+                                    + ". Please contact NylePay support."));
+                }
+                if (userService.isLocked(user)) {
+                    return ResponseEntity.status(423) // Locked
+                            .body(ApiResponse.error("Account is locked due to too many failed attempts. Try again later."));
+                }
+            }
+
             authenticationManager.authenticate(
                     new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
                             request.getEmail(),
