@@ -209,6 +209,7 @@ public class CardController {
     }
 
 
+    @SuppressWarnings("unused")
     private Long getUserId(Authentication auth) {
         if (auth == null) throw new RuntimeException("Not authenticated");
         Object principal = auth.getPrincipal();

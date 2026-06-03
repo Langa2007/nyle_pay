@@ -1038,10 +1038,6 @@ public class TransactionService {
         return feePolicy.quote("NYLEPAY_WALLET", provider, amount, currency).customerFee();
     }
 
-    private BigDecimal calculateTransferFee(BigDecimal amount, String currency) {
-        return feePolicy.quote("NYLEPAY_WALLET", "NYLEPAY_WALLET", amount, currency).customerFee();
-    }
-
     private BigDecimal getExchangeRate(String fromCurrency, String toCurrency) {
         Map<String, BigDecimal> rates = new HashMap<>();
         rates.put("USD_KSH", BigDecimal.valueOf(150.0));

@@ -39,16 +39,13 @@ public class TransactionMaintenanceService {
     private final TransactionRepository transactionRepository;
     private final WalletService walletService;
     private final AuditLogService auditLogService;
-    private final EmailService emailService;
 
     public TransactionMaintenanceService(TransactionRepository transactionRepository,
                                          WalletService walletService,
-                                         AuditLogService auditLogService,
-                                         EmailService emailService) {
+                                         AuditLogService auditLogService) {
         this.transactionRepository = transactionRepository;
         this.walletService         = walletService;
         this.auditLogService       = auditLogService;
-        this.emailService          = emailService;
     }
 
     /**

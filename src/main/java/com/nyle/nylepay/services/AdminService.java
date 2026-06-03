@@ -173,8 +173,8 @@ public class AdminService {
         Map<String, Long> statusBreakdown = new LinkedHashMap<>();
         Map<String, Long> typeBreakdown = new LinkedHashMap<>();
         for (Transaction tx : records) {
-            statusBreakdown.merge(safe(tx.getStatus(), "UNKNOWN"), 1L, Long::sum);
-            typeBreakdown.merge(safe(tx.getType(), "UNKNOWN"), 1L, Long::sum);
+            incrementCount(statusBreakdown, safe(tx.getStatus(), "UNKNOWN"));
+            incrementCount(typeBreakdown, safe(tx.getType(), "UNKNOWN"));
             if (tx.getAmount() != null) {
                 volumeByCurrency.merge(safe(tx.getCurrency(), "UNKNOWN"), tx.getAmount(), BigDecimal::add);
             }
@@ -267,7 +267,7 @@ public class AdminService {
         Map<String, Long> statusBreakdown = new LinkedHashMap<>();
         BigDecimal pendingSettlement = BigDecimal.ZERO;
         for (Merchant merchant : merchants) {
-            statusBreakdown.merge(statusOf(merchant), 1L, Long::sum);
+            incrementCount(statusBreakdown, statusOf(merchant));
             if (merchant.getPendingSettlement() != null) {
                 pendingSettlement = pendingSettlement.add(merchant.getPendingSettlement());
             }
@@ -306,7 +306,7 @@ public class AdminService {
         Map<String, Long> sessionStatus = new LinkedHashMap<>();
         BigDecimal completedVolume = BigDecimal.ZERO;
         for (var session : sessions) {
-            sessionStatus.merge(session.getStatus() != null ? session.getStatus() : "UNKNOWN", 1L, Long::sum);
+            incrementCount(sessionStatus, session.getStatus() != null ? session.getStatus() : "UNKNOWN");
             if ("COMPLETED".equals(session.getStatus()) && session.getAmount() != null) {
                 completedVolume = completedVolume.add(session.getAmount());
             }
@@ -340,6 +340,11 @@ public class AdminService {
 
     private String statusOf(Merchant merchant) {
         return merchant.getStatus() != null ? merchant.getStatus().toUpperCase(Locale.ROOT) : "UNKNOWN";
+    }
+
+    private void incrementCount(Map<String, Long> counts, String key) {
+        Long existing = counts.get(key);
+        counts.put(key, existing == null ? 1L : existing.longValue() + 1L);
     }
 
     private User resolveUser(String identifierType, String identifier) {

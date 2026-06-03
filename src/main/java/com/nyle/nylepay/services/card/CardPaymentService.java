@@ -1,10 +1,8 @@
 package com.nyle.nylepay.services.card;
 
 import com.nyle.nylepay.models.CheckoutSession;
-import com.nyle.nylepay.models.Merchant;
 import com.nyle.nylepay.models.Transaction;
 import com.nyle.nylepay.repositories.CheckoutSessionRepository;
-import com.nyle.nylepay.repositories.MerchantRepository;
 import com.nyle.nylepay.repositories.TransactionRepository;
 import com.nyle.nylepay.services.WalletService;
 import com.nyle.nylepay.services.merchant.SettlementService;
@@ -42,7 +40,6 @@ public class CardPaymentService {
     private final WalletService       walletService;
     private final TransactionRepository      transactionRepository;
     private final CheckoutSessionRepository  checkoutSessionRepository;
-    private final MerchantRepository         merchantRepository;
     private final SettlementService           settlementService;
 
     public CardPaymentService(
@@ -51,14 +48,12 @@ public class CardPaymentService {
             WalletService walletService,
             TransactionRepository transactionRepository,
             CheckoutSessionRepository checkoutSessionRepository,
-            MerchantRepository merchantRepository,
             SettlementService settlementService) {
         this.paystackCardService     = paystackCardService;
         this.stripeCardService       = stripeCardService;
         this.walletService           = walletService;
         this.transactionRepository   = transactionRepository;
         this.checkoutSessionRepository = checkoutSessionRepository;
-        this.merchantRepository      = merchantRepository;
         this.settlementService       = settlementService;
     }
 
