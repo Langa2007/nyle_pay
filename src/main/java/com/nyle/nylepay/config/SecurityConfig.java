@@ -101,11 +101,10 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOrigins(Arrays.asList(
+        configuration.setAllowedOriginPatterns(Arrays.asList(
                 "https://nyle-pay.vercel.app",
                 "https://nyle-pay.onrender.com",
-                "https://nylepay.com"));
-        configuration.setAllowedOriginPatterns(Arrays.asList(
+                "https://nylepay.com",
                 "http://localhost:*",
                 "http://127.0.0.1:*"));
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE", "OPTIONS"));

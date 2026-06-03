@@ -1,8 +1,8 @@
 part of '../main.dart';
 
 class NyleApiClient {
-  static const String baseUrl = kDebugMode 
-      ? 'http://localhost:8080' 
+  static const String baseUrl = kDebugMode
+      ? 'http://localhost:8080'
       : 'https://nyle-pay.onrender.com';
 
   Future<void> requestEmailCode({

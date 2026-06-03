@@ -21,8 +21,8 @@ public class WebConfig {
             @Override
             public void addCorsMappings(CorsRegistry registry) {
                 registry.addMapping("/api/**")
-                    .allowedOrigins(allowedOrigins)
-                    .allowedOriginPatterns("http://localhost:*", "http://127.0.0.1:*")
+                    .allowedOriginPatterns("https://nyle-pay.vercel.app", "https://nyle-pay.onrender.com",
+                            "https://nylepay.com", "http://localhost:*", "http://127.0.0.1:*")
                     .allowedMethods(allowedMethods)
                     .allowedHeaders("*")
                     .allowCredentials(true)
