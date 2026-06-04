@@ -55,6 +55,7 @@ public class SecurityConfig {
                                 "/api/sandbox/**",        // Sandbox health & diagnostics (no auth)
                                 "/api/routes/quote",      // Public cost preview, no money movement
                                 "/api/routes/capabilities",
+                                "/api/payments/deposit/mpesa",
                                 "/api/payments/webhook/**",
                                 "/api/card/webhook/**",   // Paystack + Stripe card webhooks (HMAC-verified)
                                 "/api/kyc/webhook",       // Smile Identity KYC result callbacks

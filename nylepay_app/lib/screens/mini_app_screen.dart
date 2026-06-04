@@ -565,7 +565,7 @@ class _MiniAppScreenState extends State<MiniAppScreen> {
         _showSnack('Enter a valid $_phoneNumberLength digit M-Pesa number.');
         return;
       }
-      if (userId == null || token.isEmpty) {
+      if (userId == null) {
         _showSnack('Login again to continue.');
         return;
       }

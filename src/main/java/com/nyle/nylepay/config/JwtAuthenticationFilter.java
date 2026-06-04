@@ -70,6 +70,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         return "OPTIONS".equalsIgnoreCase(method)
                 || path.equals("/api/routes/quote")
                 || path.equals("/api/routes/capabilities")
+                || path.equals("/api/payments/deposit/mpesa")
                 || path.startsWith("/api/auth/")
                 || path.startsWith("/api/sandbox/")
                 || path.startsWith("/api/payments/webhook/")

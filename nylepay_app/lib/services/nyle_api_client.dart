@@ -4,7 +4,6 @@ class NyleApiClient {
   static final String baseUrl = (() {
     const definedHost = String.fromEnvironment('API_HOST', defaultValue: '');
     if (definedHost.isNotEmpty) return definedHost;
-    if (kDebugMode) return 'http://localhost:8080';
     return 'https://nyle-pay.onrender.com';
   })();
 
