@@ -61,12 +61,12 @@ type Server struct {
 	businessWebURL      string
 	bankCollection      config.BankCollectionConfig
 	identityProvider    identity.SmileSubmitter
-	walletEncryptionKey string
+	encryptionSecretKey string
 }
 
 type UserIdentityOptions struct {
 	SmileIdentity       identity.SmileSubmitter
-	WalletEncryptionKey string
+	EncryptionSecretKey string
 }
 
 type accountSecurityEmailSender interface {
@@ -97,6 +97,11 @@ type cryptoWalletBackend interface {
 
 type identitySubmissionBackend interface {
 	SaveKYCSubmission(context.Context, int64, string, string) error
+}
+
+type businessAccessBackend interface {
+	GetOrCreateSandboxWorkspace(context.Context, int64, string, string, string, string) (models.Merchant, error)
+	RegisterBusiness(context.Context, int64, store.BusinessRegistrationInput) (models.Merchant, bool, error)
 }
 
 type mpesaWithdrawalStore interface {
@@ -183,7 +188,7 @@ func NewWithUserIdentityProviders(
 		emailSender, smsSender, businessWebURL,
 	)
 	server.identityProvider = userIdentity.SmileIdentity
-	server.walletEncryptionKey = userIdentity.WalletEncryptionKey
+	server.encryptionSecretKey = userIdentity.EncryptionSecretKey
 	return server
 }
 
@@ -240,6 +245,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/otp/verify", s.verifyOTP)
 	mux.HandleFunc("POST /api/auth/otp/enable", s.enableOTP)
 	mux.HandleFunc("POST /api/auth/otp/disable", s.disableOTP)
+	mux.HandleFunc("GET /api/business/me", s.businessMe)
+	mux.HandleFunc("GET /api/business/sandbox-keys", s.sandboxKeys)
+	mux.HandleFunc("POST /api/business/register", s.registerBusiness)
 	mux.HandleFunc("POST /api/app-pin/setup", s.setupAppPIN)
 	mux.HandleFunc("POST /api/app-pin/verify", s.verifyAppPIN)
 	mux.HandleFunc("GET /api/users/search", s.searchUsers)

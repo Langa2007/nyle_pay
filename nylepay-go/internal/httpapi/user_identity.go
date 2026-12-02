@@ -37,11 +37,11 @@ func (s *Server) createCryptoWallet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Crypto wallet storage is not configured")
 		return
 	}
-	if s.walletEncryptionKey == "" {
+	if s.encryptionSecretKey == "" {
 		writeError(w, http.StatusServiceUnavailable, "Crypto wallet encryption is not configured")
 		return
 	}
-	key, err := custodywallet.CreateCustodyKey(s.walletEncryptionKey)
+	key, err := custodywallet.CreateCustodyKey(s.encryptionSecretKey)
 	if err != nil {
 		if errors.Is(err, custodywallet.ErrInvalidEncryptionSecret) {
 			writeError(w, http.StatusServiceUnavailable, "A 32-byte crypto wallet encryption key is required")

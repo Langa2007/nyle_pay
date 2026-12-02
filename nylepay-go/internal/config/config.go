@@ -35,7 +35,7 @@ type Config struct {
 	JWTSecret            string `json:"-"`
 	JWTExpiration        int64  // ms, default 86400000 (24h)
 	JWTRefreshExpiration int64  // ms, default 604800000 (7d)
-	EncryptionSecretKey  string `json:"-"` // AES-256-GCM key for CEX keys / merchant secret keys
+	EncryptionSecretKey  string `json:"-"` // AES-256-GCM key for wallet and merchant secrets
 
 	// Routing engine
 	RoutingHomeCountry string // default "KE"

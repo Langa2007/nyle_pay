@@ -135,6 +135,27 @@ CREATE TABLE IF NOT EXISTS crypto_wallets (
     CONSTRAINT uq_crypto_wallet_user_chain UNIQUE (user_id, chain)
 );
 CREATE INDEX IF NOT EXISTS idx_crypto_wallets_address ON crypto_wallets (LOWER(address));
+CREATE TABLE IF NOT EXISTS merchants (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    business_name VARCHAR(255),
+    business_email VARCHAR(255),
+    webhook_url TEXT,
+    webhook_secret VARCHAR(255),
+    public_key VARCHAR(64) UNIQUE,
+    encrypted_secret_key VARCHAR(1024),
+    status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+    kyc_status VARCHAR(32) NOT NULL DEFAULT 'NONE',
+    settlement_account_id BIGINT,
+    settlement_currency VARCHAR(8) NOT NULL DEFAULT 'KES',
+    fee_percent NUMERIC(10, 4) NOT NULL DEFAULT 1.5,
+    pending_settlement NUMERIC(19, 4) NOT NULL DEFAULT 0,
+    settlement_phone VARCHAR(32),
+    settlement_bank_account VARCHAR(64),
+    settlement_bank_name VARCHAR(255),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_merchants_user_id UNIQUE (user_id)
+);
 CREATE TABLE IF NOT EXISTS transactions (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL,
@@ -192,6 +213,19 @@ type CryptoWalletResult struct {
 	Chains          []string `json:"chains"`
 	SupportedTokens []string `json:"supportedTokens"`
 	Message         string   `json:"message"`
+}
+
+type BusinessRegistrationInput struct {
+	BusinessName          string
+	BusinessEmail         string
+	WebhookURL            string
+	SettlementMethod      string
+	SettlementPhone       string
+	SettlementBankName    string
+	SettlementBankAccount string
+	PublicKey             string
+	EncryptedSecretKey    string
+	WebhookSecret         string
 }
 
 type MpesaWithdrawalReservation struct {
@@ -367,6 +401,161 @@ ON CONFLICT (wallet_id, currency_code) DO NOTHING`, walletID, currency); err != 
 		SupportedTokens: tokens,
 		Message:         "Custody wallet created on Ethereum, Polygon, Arbitrum, and Base. Deposit to the address above on any of these chains.",
 	}, nil
+}
+
+const businessMerchantColumns = `id, user_id, COALESCE(business_name, ''),
+    COALESCE(business_email, ''), COALESCE(webhook_url, ''),
+    COALESCE(webhook_secret, ''), COALESCE(public_key, ''),
+    COALESCE(encrypted_secret_key, ''), COALESCE(status, 'PENDING'),
+    COALESCE(kyc_status, 'NONE')`
+
+func scanBusinessMerchant(row *sql.Row) (models.Merchant, error) {
+	var merchant models.Merchant
+	err := row.Scan(
+		&merchant.ID, &merchant.UserID, &merchant.BusinessName, &merchant.BusinessEmail,
+		&merchant.WebhookURL, &merchant.WebhookSecret, &merchant.PublicKey,
+		&merchant.EncryptedSecretKey, &merchant.Status, &merchant.KycStatus,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.Merchant{}, ErrNotFound
+	}
+	return merchant, err
+}
+
+func lockBusinessUser(ctx context.Context, tx *sql.Tx, userID int64) error {
+	var lockedUserID int64
+	err := tx.QueryRowContext(ctx,
+		`SELECT id FROM users WHERE id = $1 FOR UPDATE`, userID,
+	).Scan(&lockedUserID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func (p *Postgres) GetOrCreateSandboxWorkspace(
+	ctx context.Context,
+	userID int64,
+	email, publicKey, encryptedSecretKey, webhookSecret string,
+) (models.Merchant, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return models.Merchant{}, err
+	}
+	defer tx.Rollback()
+	if err := lockBusinessUser(ctx, tx, userID); err != nil {
+		return models.Merchant{}, err
+	}
+
+	merchant, err := scanBusinessMerchant(tx.QueryRowContext(ctx,
+		`SELECT `+businessMerchantColumns+` FROM merchants WHERE user_id = $1 FOR UPDATE`, userID,
+	))
+	if err == nil {
+		if err := tx.Commit(); err != nil {
+			return models.Merchant{}, err
+		}
+		return merchant, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return models.Merchant{}, err
+	}
+	if publicKey == "" || encryptedSecretKey == "" || webhookSecret == "" {
+		return models.Merchant{}, errors.New("sandbox credential material is required")
+	}
+	merchant, err = scanBusinessMerchant(tx.QueryRowContext(ctx, `
+INSERT INTO merchants (
+    user_id, business_name, business_email, public_key, encrypted_secret_key,
+    webhook_secret, status, kyc_status
+) VALUES ($1, 'Sandbox Workspace', $2, $3, $4, $5, 'SANDBOX', 'NONE')
+RETURNING `+businessMerchantColumns, userID, email, publicKey, encryptedSecretKey, webhookSecret))
+	if err != nil {
+		return models.Merchant{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return models.Merchant{}, err
+	}
+	return merchant, nil
+}
+
+func (p *Postgres) RegisterBusiness(
+	ctx context.Context,
+	userID int64,
+	input BusinessRegistrationInput,
+) (models.Merchant, bool, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return models.Merchant{}, false, err
+	}
+	defer tx.Rollback()
+	if err := lockBusinessUser(ctx, tx, userID); err != nil {
+		return models.Merchant{}, false, err
+	}
+
+	merchant, err := scanBusinessMerchant(tx.QueryRowContext(ctx,
+		`SELECT `+businessMerchantColumns+` FROM merchants WHERE user_id = $1 FOR UPDATE`, userID,
+	))
+	create := errors.Is(err, ErrNotFound)
+	if err != nil && !create {
+		return models.Merchant{}, false, err
+	}
+	if input.BusinessName == "" {
+		return models.Merchant{}, false, errors.New("businessName is required")
+	}
+	if input.PublicKey == "" || input.EncryptedSecretKey == "" || input.WebhookSecret == "" {
+		return models.Merchant{}, false, errors.New("production credential material is required")
+	}
+
+	if create {
+		merchant, err = scanBusinessMerchant(tx.QueryRowContext(ctx, `
+INSERT INTO merchants (
+    user_id, business_name, business_email, webhook_url, webhook_secret,
+    public_key, encrypted_secret_key, status, kyc_status,
+    settlement_phone, settlement_bank_name, settlement_bank_account
+) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', 'PENDING',
+          NULLIF($8, ''), NULLIF($9, ''), NULLIF($10, ''))
+RETURNING `+businessMerchantColumns,
+			userID, input.BusinessName, input.BusinessEmail, input.WebhookURL, input.WebhookSecret,
+			input.PublicKey, input.EncryptedSecretKey, input.SettlementPhone,
+			input.SettlementBankName, input.SettlementBankAccount,
+		))
+		if err != nil {
+			return models.Merchant{}, false, err
+		}
+	} else {
+		rotateSecrets := strings.HasPrefix(merchant.PublicKey, "npy_test_pk_")
+		merchant, err = scanBusinessMerchant(tx.QueryRowContext(ctx, `
+UPDATE merchants SET
+    business_name = $1,
+    business_email = $2,
+    webhook_url = $3,
+    webhook_secret = CASE WHEN $4 THEN $5 ELSE webhook_secret END,
+    public_key = CASE WHEN $4 THEN $6 ELSE public_key END,
+    encrypted_secret_key = CASE WHEN $4 THEN $7 ELSE encrypted_secret_key END,
+    status = 'PENDING',
+    kyc_status = 'PENDING',
+    settlement_phone = COALESCE(NULLIF($8, ''), settlement_phone),
+    settlement_bank_name = COALESCE(NULLIF($9, ''), settlement_bank_name),
+    settlement_bank_account = COALESCE(NULLIF($10, ''), settlement_bank_account)
+WHERE user_id = $11
+RETURNING `+businessMerchantColumns,
+			input.BusinessName, input.BusinessEmail, input.WebhookURL, rotateSecrets,
+			input.WebhookSecret, input.PublicKey, input.EncryptedSecretKey,
+			input.SettlementPhone, input.SettlementBankName, input.SettlementBankAccount,
+			userID,
+		))
+		if err != nil {
+			return models.Merchant{}, false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return models.Merchant{}, false, err
+		}
+		return merchant, rotateSecrets, nil
+	}
+
+	if err := tx.Commit(); err != nil {
+		return models.Merchant{}, false, err
+	}
+	return merchant, true, nil
 }
 
 func (p *Postgres) SaveKYCSubmission(ctx context.Context, userID int64, provider, reference string) error {

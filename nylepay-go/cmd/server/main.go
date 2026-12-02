@@ -73,7 +73,7 @@ func main() {
 		cfg.BusinessWebURL,
 		httpapi.UserIdentityOptions{
 			SmileIdentity:       identity.NewSmileClient(cfg.Providers.SmileIdentity, nil),
-			WalletEncryptionKey: cfg.EncryptionSecretKey,
+			EncryptionSecretKey: cfg.EncryptionSecretKey,
 		},
 	).Handler()
 	addr := cfg.Address + ":" + cfg.Port

@@ -16,6 +16,7 @@ import (
 	"github.com/nyle/nylepay/internal/config"
 	"github.com/nyle/nylepay/internal/models"
 	"github.com/nyle/nylepay/internal/mpesa"
+	"github.com/nyle/nylepay/internal/secretstore"
 	"github.com/nyle/nylepay/internal/store"
 	"github.com/shopspring/decimal"
 	"golang.org/x/crypto/bcrypt"
@@ -47,6 +48,10 @@ type fakeBackend struct {
 	cryptoWalletEncryptedKey  string
 	kycProvider               string
 	kycReference              string
+	merchant                  models.Merchant
+	merchantExists            bool
+	workspaceCalls            int
+	businessInput             store.BusinessRegistrationInput
 	withdrawalPhone           string
 	withdrawalAmount          decimal.Decimal
 	withdrawalReserveCalls    int
@@ -178,6 +183,52 @@ func (f *fakeBackend) SaveKYCSubmission(
 	f.user.KycProvider = provider
 	f.user.KycReference = reference
 	return nil
+}
+
+func (f *fakeBackend) GetOrCreateSandboxWorkspace(
+	_ context.Context, userID int64, email, publicKey, encryptedSecretKey, webhookSecret string,
+) (models.Merchant, error) {
+	f.workspaceCalls++
+	if !f.merchantExists {
+		f.merchant = models.Merchant{
+			ID: 42, UserID: userID, BusinessName: "Sandbox Workspace", BusinessEmail: email,
+			PublicKey: publicKey, EncryptedSecretKey: encryptedSecretKey,
+			WebhookSecret: webhookSecret, Status: "SANDBOX", KycStatus: "NONE",
+		}
+		f.merchantExists = true
+	}
+	return f.merchant, nil
+}
+
+func (f *fakeBackend) RegisterBusiness(
+	_ context.Context, userID int64, input store.BusinessRegistrationInput,
+) (models.Merchant, bool, error) {
+	f.businessInput = input
+	secretVisible := !f.merchantExists || strings.HasPrefix(f.merchant.PublicKey, "npy_test_pk_")
+	if !f.merchantExists {
+		f.merchant = models.Merchant{ID: 43, UserID: userID}
+	}
+	if secretVisible {
+		f.merchant.PublicKey = input.PublicKey
+		f.merchant.EncryptedSecretKey = input.EncryptedSecretKey
+		f.merchant.WebhookSecret = input.WebhookSecret
+	}
+	f.merchant.BusinessName = input.BusinessName
+	f.merchant.BusinessEmail = input.BusinessEmail
+	f.merchant.WebhookURL = input.WebhookURL
+	f.merchant.Status = "PENDING"
+	f.merchant.KycStatus = "PENDING"
+	if input.SettlementPhone != "" {
+		f.merchant.SettlementPhone = input.SettlementPhone
+	}
+	if input.SettlementBankName != "" {
+		f.merchant.SettlementBankName = input.SettlementBankName
+	}
+	if input.SettlementBankAccount != "" {
+		f.merchant.SettlementBankAccount = input.SettlementBankAccount
+	}
+	f.merchantExists = true
+	return f.merchant, secretVisible, nil
 }
 
 func (f *fakeBackend) UserByEmail(_ context.Context, email string) (models.User, error) {
@@ -1525,7 +1576,7 @@ func TestCryptoWalletCreationRoutesPersistEncryptedKeysAndKeepThemPrivate(t *tes
 		{path: "/api/wallet/create-crypto/1", raw: true},
 	} {
 		server := New(backend, secret, time.Hour)
-		server.walletEncryptionKey = "wallet-encryption-secret-for-tests"
+		server.encryptionSecretKey = "wallet-encryption-secret-for-tests"
 		request := httptest.NewRequest(http.MethodPost, test.path, nil)
 		request.Header.Set("Authorization", "Bearer "+token)
 		response := httptest.NewRecorder()
@@ -1696,5 +1747,166 @@ func TestVerifiedIdentityIsNotResubmitted(t *testing.T) {
 	if response.Code != http.StatusOK || provider.calls != 0 ||
 		!strings.Contains(response.Body.String(), "ALREADY_VERIFIED") {
 		t.Fatalf("verified user was resubmitted: %d calls=%d %s", response.Code, provider.calls, response.Body)
+	}
+}
+
+func businessServerWithToken(t *testing.T, backend *fakeBackend, encryptionSecret string) (*Server, string) {
+	t.Helper()
+	const jwtSecret = "test-secret-with-32-bytes-long-enough"
+	server := New(backend, jwtSecret, time.Hour)
+	server.encryptionSecretKey = encryptionSecret
+	token, err := auth.Issue([]byte(jwtSecret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server, token
+}
+
+func businessRequest(server *Server, token, method, path, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+token)
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	return response
+}
+
+func businessResponseData(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var envelope struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode business response: %v: %s", err, response.Body)
+	}
+	return envelope.Data
+}
+
+func TestBusinessMeAndSandboxKeysCreateAndReuseWorkspace(t *testing.T) {
+	backend := &fakeBackend{user: models.User{
+		ID: 1, Email: "ada@example.com", FullName: "Ada Lovelace",
+		AccountNumber: "NPYABC1234", EmailVerified: true, Role: "USER",
+	}}
+	server, token := businessServerWithToken(t, backend, "business-encryption-key-at-least-32-bytes")
+	me := businessRequest(server, token, http.MethodGet, "/api/business/me", "")
+	if me.Code != http.StatusOK {
+		t.Fatalf("business profile failed: %d %s", me.Code, me.Body)
+	}
+	meData := businessResponseData(t, me)
+	if meData["businessName"] != "Sandbox Workspace" || meData["email"] != backend.user.Email ||
+		meData["emailVerified"] != true {
+		t.Fatalf("business profile is incomplete: %#v", meData)
+	}
+	apiKeys, ok := meData["apiKeys"].(map[string]any)
+	if !ok {
+		t.Fatalf("business profile omitted apiKeys: %#v", meData)
+	}
+	secretKey, ok := apiKeys["secretKey"].(string)
+	if !ok || !strings.HasPrefix(secretKey, "npy_test_sk_") {
+		t.Fatalf("sandbox secret key was not returned: %#v", apiKeys)
+	}
+	decrypted, err := secretstore.DecryptAESGCM(server.encryptionSecretKey, backend.merchant.EncryptedSecretKey)
+	if err != nil || string(decrypted) != secretKey {
+		t.Fatalf("sandbox secret was not encrypted at rest: err=%v", err)
+	}
+	clear(decrypted)
+	if strings.Contains(me.Body.String(), backend.merchant.EncryptedSecretKey) {
+		t.Fatal("business response exposed the encrypted secret key")
+	}
+
+	keysResponse := businessRequest(server, token, http.MethodGet, "/api/business/sandbox-keys", "")
+	if keysResponse.Code != http.StatusOK {
+		t.Fatalf("sandbox key lookup failed: %d %s", keysResponse.Code, keysResponse.Body)
+	}
+	keys := businessResponseData(t, keysResponse)
+	if keys["secretKey"] != secretKey || backend.workspaceCalls != 2 {
+		t.Fatalf("sandbox workspace did not reuse credentials: keys=%#v calls=%d", keys, backend.workspaceCalls)
+	}
+}
+
+func TestBusinessRegistrationReturnsProductionSecretsOnlyWhenGenerated(t *testing.T) {
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	server, token := businessServerWithToken(t, backend, "business-encryption-key-at-least-32-bytes")
+	body := `{"businessName":"Ada Labs","webhookUrl":"https://merchant.example.test/events"}`
+	created := businessRequest(server, token, http.MethodPost, "/api/business/register", body)
+	if created.Code != http.StatusOK {
+		t.Fatalf("business registration failed: %d %s", created.Code, created.Body)
+	}
+	createdData := businessResponseData(t, created)
+	secretKey, ok := createdData["secretKey"].(string)
+	if !ok || !strings.HasPrefix(secretKey, "npy_sec_") ||
+		createdData["status"] != "PENDING" || createdData["settlementMethod"] != "MPESA" {
+		t.Fatalf("new business credentials are incomplete: %#v", createdData)
+	}
+	if backend.businessInput.BusinessEmail != backend.user.Email ||
+		backend.businessInput.WebhookURL != "https://merchant.example.test/events" {
+		t.Fatalf("business defaults or webhook URL were not persisted: %+v", backend.businessInput)
+	}
+	decrypted, err := secretstore.DecryptAESGCM(server.encryptionSecretKey, backend.merchant.EncryptedSecretKey)
+	if err != nil || string(decrypted) != secretKey {
+		t.Fatalf("production secret was not encrypted at rest: err=%v", err)
+	}
+	clear(decrypted)
+	if strings.Contains(created.Body.String(), backend.merchant.EncryptedSecretKey) {
+		t.Fatal("business response exposed the encrypted production secret")
+	}
+
+	updated := businessRequest(server, token, http.MethodPost, "/api/business/register",
+		`{"businessName":"Ada Labs Updated"}`)
+	if updated.Code != http.StatusOK {
+		t.Fatalf("business profile update failed: %d %s", updated.Code, updated.Body)
+	}
+	updatedData := businessResponseData(t, updated)
+	if _, exposed := updatedData["secretKey"]; exposed {
+		t.Fatalf("existing production secret was returned again: %#v", updatedData)
+	}
+	if updatedData["hasSecretKey"] != true || backend.merchant.BusinessName != "Ada Labs Updated" {
+		t.Fatalf("business profile update did not preserve key or update name: %#v", updatedData)
+	}
+}
+
+func TestBusinessRegistrationUpgradesSandboxCredentialsAndValidatesWebhookURL(t *testing.T) {
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	server, token := businessServerWithToken(t, backend, "business-encryption-key-at-least-32-bytes")
+	sandbox := businessRequest(server, token, http.MethodGet, "/api/business/sandbox-keys", "")
+	if sandbox.Code != http.StatusOK {
+		t.Fatalf("sandbox setup failed: %d %s", sandbox.Code, sandbox.Body)
+	}
+	oldPublicKey := backend.merchant.PublicKey
+	registered := businessRequest(server, token, http.MethodPost, "/api/business/register",
+		`{"businessName":"Ada Labs","webhookUrl":"https://merchant.example.test/hook"}`)
+	if registered.Code != http.StatusOK {
+		t.Fatalf("sandbox-to-business registration failed: %d %s", registered.Code, registered.Body)
+	}
+	data := businessResponseData(t, registered)
+	if backend.merchant.PublicKey == oldPublicKey || !strings.HasPrefix(backend.merchant.PublicKey, "npy_pub_") {
+		t.Fatalf("sandbox credentials were not rotated: old=%s new=%s", oldPublicKey, backend.merchant.PublicKey)
+	}
+	if _, exposed := data["secretKey"]; !exposed {
+		t.Fatalf("new production key was not returned once: %#v", data)
+	}
+
+	invalidWebhook := businessRequest(server, token, http.MethodPost, "/api/business/register",
+		`{"businessName":"Ada Labs","webhookUrl":"http://merchant.example.test/hook"}`)
+	if invalidWebhook.Code != http.StatusBadRequest {
+		t.Fatalf("non-HTTPS webhook URL returned %d, want bad request", invalidWebhook.Code)
+	}
+}
+
+func TestBusinessAccessRequiresAuthenticationAndEncryptionKey(t *testing.T) {
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	server, token := businessServerWithToken(t, backend, "")
+	unauthenticated := httptest.NewRecorder()
+	server.Handler().ServeHTTP(unauthenticated,
+		httptest.NewRequest(http.MethodGet, "/api/business/me", nil))
+	if unauthenticated.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated business access returned %d", unauthenticated.Code)
+	}
+
+	response := businessRequest(server, token, http.MethodGet, "/api/business/sandbox-keys", "")
+	if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "secretKey") {
+		t.Fatalf("missing encryption key was not handled safely: %d %s", response.Code, response.Body)
 	}
 }

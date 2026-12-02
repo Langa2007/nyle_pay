@@ -9,8 +9,8 @@
 At the time of this comparison:
 
 - Java registers **110 method-level controller routes** across 20 controllers.
-- Go registers **36 `/api/...` routes** (plus `GET /healthz`).
-- Matching by HTTP method and route pattern, **74 Java API routes remain absent from Go**.
+- Go registers **39 `/api/...` routes** (plus `GET /healthz`).
+- Matching by HTTP method and route pattern, **71 Java API routes remain absent from Go**.
 - One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
 - Route matching alone does not establish request/response or business-rule parity for the 23 other matching routes.
 
@@ -44,17 +44,19 @@ Implemented with durable, expiring, one-time challenges; authenticated ownership
 
 Both wallet routes create the same idempotent EVM custody wallet across Ethereum, Polygon, Arbitrum, and Base; private keys are encrypted with `SECURITY_ENCRYPTION_KEY` and never returned. Identity submission sends the document to Smile Identity only when its live integration is enabled, stores the provider job reference/status (not the document number), and does not auto-approve when provider credentials or live mode are unavailable. The separate KYC status/webhook and AML workflows remain outstanding.
 
+### Business access — DONE (3/3 routes)
+
+| Method | Java route | Go status |
+|---|---|---|
+| GET | `/api/business/me` | Done |
+| GET | `/api/business/sandbox-keys` | Done |
+| POST | `/api/business/register` | Done |
+
+Sandbox and production secret keys are encrypted at rest with `SECURITY_ENCRYPTION_KEY`; sandbox credentials are revealed for the developer workspace, while production secrets are returned only when first generated or when upgrading a sandbox workspace. The separate `/api/v1/merchant/*` API operations remain outstanding, so business credentials are not yet usable for Go merchant charges, transfers, or balances.
+
 ## Remaining missing API routes
 
 `{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
-
-### Business access — 3
-
-| Method | Java route |
-|---|---|
-| GET | `/api/business/me` |
-| GET | `/api/business/sandbox-keys` |
-| POST | `/api/business/register` |
 
 ### KYC — 3
 
@@ -187,7 +189,7 @@ Both wallet routes create the same idempotent EVM custody wallet across Ethereum
 |---|---|
 | GET | `/api/sandbox/health` |
 
-**Total remaining absent routes: 74.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
+**Total remaining absent routes: 71.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
 
 ## Partial route behavior
 
@@ -295,7 +297,7 @@ The Go `users` struct also declares fields not present in the Go `users` table s
 
 ## Java deletion decision
 
-This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 74 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
+This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 71 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
 
 ## Source basis
 
