@@ -91,6 +91,7 @@ func main() {
 		cex.NewService(repository, cfg.EncryptionSecretKey, cfg.CEX, nil),
 		cfg.Providers.Flutterwave.CallbackURL,
 	)
+	api.ConfigureCryptoOperations(cfg.Providers.Crypto, cfg.CEX)
 	handler := api.Handler()
 	addr := cfg.Address + ":" + cfg.Port
 	log.Printf("nylepay (go) listening on %s", addr)

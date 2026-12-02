@@ -9,8 +9,8 @@
 At the time of this comparison:
 
 - Java registers **110 method-level controller routes** across 20 controllers.
-- Go registers **91 `/api/...` routes** (plus `GET /healthz` and the hosted checkout route).
-- Matching by HTTP method and route pattern, **18 Java routes remain absent from Go**.
+- Go registers **96 `/api/...` routes** (plus `GET /healthz` and hosted checkout routes).
+- Matching by HTTP method and route pattern, **10 Java routes remain absent from Go**.
 - One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
 - Route matching alone does not establish request/response or business-rule parity for other matching routes.
 
@@ -156,22 +156,24 @@ The Go routes reserve wallet funds transactionally, apply the Java fee bands and
 
 Initiation and Paystack verification require JWT authentication. Paystack HMAC-SHA512 and Stripe timestamped HMAC-SHA256 signatures are checked against the raw webhook body before processing; successful events credit the wallet and finalize the transaction atomically and idempotently. Card data is entered with the provider and is not stored by Go. The Java AML KES threshold behavior for these endpoints is preserved; separate AML service and saved-card persistence gaps remain listed below.
 
+### Crypto and on-chain — ROUTES IMPLEMENTED (8/8; service gaps remain)
+
+| Method | Java route | Status |
+|---|---|---|
+| GET | `/api/crypto/deposit-address` | Done |
+| POST | `/api/crypto/swap` | Done |
+| POST | `/api/crypto/withdraw-to-cex` | Done |
+| POST | `/api/crypto/webhook/deposit` | Done |
+| POST | `/api/crypto/deposit/{txHash}/confirm` | Done |
+| POST | `/api/crypto/withdraw/initiate` | Done |
+| POST | `/api/crypto/withdraw/{transactionId}/confirm` | Done |
+| GET | `/api/crypto/withdraw/{transactionId}/status` | Done |
+
+These routes use authenticated user ownership, HMAC-verified and idempotent deposits, confirmation checks against configured EVM RPCs, transactional balance reservations/refunds, and Binance execution disabled unless `CRYPTO_LIVE_MODE=true`. Swap settlement uses provider-reported fills and returns unspent reserved input. CEX withdrawals require verified KYC, but monthly limits, AML/fraud checks, and audit logging are not implemented. On-chain withdrawals remain `PROCESSING` until an external finality/reconciliation workflow is added. Ethereum token contracts are configured in code; Polygon, Arbitrum, and Base token withdrawals require verified contract addresses in configuration. No live exchange order or blockchain transaction was submitted during validation.
+
 ## Remaining missing API routes
 
 `{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
-
-### Crypto and on-chain — 8
-
-| Method | Java route |
-|---|---|
-| GET | `/api/crypto/deposit-address` |
-| POST | `/api/crypto/swap` |
-| POST | `/api/crypto/withdraw-to-cex` |
-| POST | `/api/crypto/webhook/deposit` |
-| POST | `/api/crypto/deposit/{txHash}/confirm` |
-| POST | `/api/crypto/withdraw/initiate` |
-| POST | `/api/crypto/withdraw/{transactionId}/confirm` |
-| GET | `/api/crypto/withdraw/{transactionId}/status` |
 
 ### Centralized exchanges — 3
 
@@ -203,7 +205,7 @@ Initiation and Paystack verification require JWT authentication. Paystack HMAC-S
 |---|---|
 | GET | `/api/sandbox/health` |
 
-**Total remaining absent routes: 18.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
+**Total remaining absent routes: 10.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
 
 ## Partial route behavior
 
@@ -211,11 +213,11 @@ Initiation and Paystack verification require JWT authentication. Paystack HMAC-S
 
 The Go route invokes the M-Pesa withdrawal handler. It does not implement the broader Java payment-controller withdrawal behavior across the other supported methods/rails. Treat this API as **partial**, not as Java-equivalent.
 
-The other 91 overlapping method/path pairs are only route-level matches. Their behavioral parity (validation, response shape, state changes, provider behavior, and error handling) still needs endpoint-by-endpoint verification before Java can be removed.
+The other 99 overlapping method/path pairs are only route-level matches. Their behavioral parity (validation, response shape, state changes, provider behavior, and error handling) still needs endpoint-by-endpoint verification before Java can be removed.
 
 ## Missing or incomplete service functions
 
-The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP, identity, wallet, email, and PostgreSQL packages, but no equivalent service packages for the remaining domains below. A matching configuration struct or Go model is not a service implementation.
+The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP, identity, wallet, email, and PostgreSQL packages, plus partial crypto, CEX, and EVM equivalents described below. A matching configuration struct or Go model is not a service implementation.
 
 ### Authentication, identity, and email
 
@@ -237,9 +239,9 @@ The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP,
 ### Payments, cards, crypto, and exchanges
 
 - **Card processing**: Paystack/Stripe initiation, Paystack verification, signed webhooks, and idempotent wallet credits are implemented. Provider refund methods (`PaystackCardService.refund`, `StripeCardService.refund`) remain absent; saved-card persistence also remains absent.
-- **Crypto exchange (`CryptoExchangeService`)**: `processIncomingDeposit`, `getOrCreateDepositAddress`, `withdrawToExternal`, `getExchangeRate`, and `swapCrypto`.
-- **CEX integrations**: Binance/Bybit live-mode `verifyConnection`, `fetchBalances`, encrypted credential persistence, `CexRoutingService.linkAccount`, and `getAggregatedBalances` are implemented. `placeMarketOrder`, `sellToFiat`, `withdrawOnChain`, `externalWithdraw`, and `autoRouteToMpesa` are not implemented; CEX-to-M-Pesa remains intentionally disabled per user choice.
-- **On-chain operations (`OnChainDepositService`, `OnChainWithdrawalService`)**: `verifyWebhookSignature`, `recordIncomingDeposit`, `finaliseDeposit`, `initiateWithdrawal`, and `confirmAndDispatch`.
+- **Crypto exchange (`CryptoExchangeService`)**: Go now provides equivalents for `processIncomingDeposit`, `getOrCreateDepositAddress`, `withdrawToExternal`, `getExchangeRate`, and `swapCrypto` through the crypto HTTP handlers, store, and Binance client. Live execution is opt-in. AML/fraud screening and audit events remain absent.
+- **CEX integrations**: Binance/Bybit live-mode `verifyConnection`, `fetchBalances`, encrypted credential persistence, `CexRoutingService.linkAccount`, and `getAggregatedBalances` are implemented. Binance `placeMarketOrder` and external withdrawal are now implemented behind `CRYPTO_LIVE_MODE`; `sellToFiat`, `withdrawOnChain`, and `autoRouteToMpesa` remain absent. CEX-to-M-Pesa remains intentionally disabled per user choice.
+- **On-chain operations (`OnChainDepositService`, `OnChainWithdrawalService`)**: Go now verifies deposit webhook HMACs, records/idempotently credits confirmed deposits, creates custody addresses, reserves and dispatches withdrawals, and checks RPC confirmations. Withdrawal finality callbacks/reconciliation remain absent; records can remain `PROCESSING`.
 - **Expanded M-Pesa service operations**: `registerURLs`, `simulateC2B`, `getAccountBalance`, `validateCallback`, `extractTransactionDetails`, and `extractDisbursementDetails` are not exposed by Go routes. Local Till, Paybill, and Pochi payment routes are implemented.
 
 ### Merchants, audit, administration, and fraud
@@ -264,7 +266,7 @@ This accounts for all **42 Java service-layer source files**. "Core counterpart"
 | Java package | Java service classes | Go status |
 |---|---|---|
 | Core services | `AdminService` | Core admin routes implemented in Go HTTP/store code; Java-only unexposed user-directory method remains absent |
-| Core services | `AntiFraudService`, `AuditLogService`, `CryptoExchangeService`, `FxRateService`, `TransactionMaintenanceService` | No equivalent service implementation |
+| Core services | `AntiFraudService`, `AuditLogService`, `CryptoExchangeService`, `FxRateService`, `TransactionMaintenanceService` | Partial: crypto exchange/deposit/withdrawal functionality now exists in Go HTTP/store/provider code; AML/fraud checks, audit logging, FX live refresh, and transaction maintenance remain absent |
 | Core services | `BankTransferService`, `BinanceApiClient` | Partial: Flutterwave account resolution/transfers and Binance live account verification/balances exist; remaining provider operations are documented above |
 | Core services | `OtpService` | Core OTP and 2FA flows implemented; Java's payment-operation helper has no controller callers |
 | Core services | `EmailService` | Partial: welcome, business verification, reset, and OTP email are wired; transaction notifications remain absent |
@@ -273,8 +275,8 @@ This accounts for all **42 Java service-layer source files**. "Core counterpart"
 | Core services | `TransactionService`, `UserService`, `WalletService` | Partial: basic transaction, user, balance, transfer, conversion, reversal-request, callback settlement, and encrypted EVM wallet paths exist; transfer fee/receipt parity and other workflows listed in this report remain missing |
 | `services/routing` | `AirtelMoneyRoutingService`, `ExchangeRoutingService`, `PayPalRoutingService`, `PesaLinkRoutingService`, `RouteExecutionService`, `RouteFeePolicy`, `RouteQuoteService` | No equivalent routing service package |
 | `services/card` | `CardPaymentService`, `PaystackCardService`, `StripeCardService` | No equivalent card service package |
-| `services/cex` | `BinanceProviderImpl`, `BybitApiClient`, `BybitProviderImpl`, `CexRoutingService`, `ICexProvider` | Partial equivalent in `internal/cex`: live-mode account verification and balances; trading and withdrawal operations remain absent |
-| `services/chain` | `ChainConfig`, `OnChainDepositService`, `OnChainWithdrawalService` | No equivalent chain service package |
+| `services/cex` | `BinanceProviderImpl`, `BybitApiClient`, `BybitProviderImpl`, `CexRoutingService`, `ICexProvider` | Partial equivalent in `internal/cex`: Binance market orders and withdrawals are available behind `CRYPTO_LIVE_MODE`, alongside existing account verification and balances; Bybit trading/routing parity remains absent |
+| `services/chain` | `ChainConfig`, `OnChainDepositService`, `OnChainWithdrawalService` | Partial equivalent in `internal/chain`, `internal/httpapi`, and `internal/store`: EVM transaction signing, RPC confirmation checks, deposit accounting, and withdrawal dispatch exist; withdrawal finality reconciliation remains absent |
 | `services/kyc` | `AmlScreeningService`, `KycService` | Partial: KYC submit/status/webhook routes are implemented; monthly-limit enforcement and AML screening remain missing |
 | `services/merchant` | `MerchantService`, `RefundService`, `SettlementService`, `WebhookDeliveryService` | No equivalent merchant service package |
 | `services/providers` | `FlutterwaveService` | Partial equivalent in `internal/flutterwave`: account resolution, bank transfer initiation, and existing webhook validation |
@@ -312,7 +314,7 @@ The Go schema now includes the email-verification, OTP-secret, and legal-hold fi
 
 ## Java deletion decision
 
-This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 18 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
+This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 10 Java API routes, has a partial generic withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Crypto/on-chain routes now exist, but on-chain withdrawal finality reconciliation, AML/fraud controls, and audit logging remain gaps. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
 
 ## Source basis
 

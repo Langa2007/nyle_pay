@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -202,11 +203,24 @@ type ExchangeRateConfig struct {
 }
 
 type CryptoConfig struct {
-	WebhookSecret  string `json:"-"`
-	EthereumRPCURL string `json:"-"`
-	PolygonRPCURL  string `json:"-"`
-	ArbitrumRPCURL string `json:"-"`
-	BaseRPCURL     string `json:"-"`
+	WebhookSecret        string `json:"-"`
+	LiveMode             bool
+	BinanceAPIKey        string `json:"-"`
+	BinanceAPISecret     string `json:"-"`
+	EthereumRPCURL       string `json:"-"`
+	PolygonRPCURL        string `json:"-"`
+	ArbitrumRPCURL       string `json:"-"`
+	BaseRPCURL           string `json:"-"`
+	MinConfirmations     int
+	PolygonUSDTContract  string `json:"-"`
+	PolygonUSDCContract  string `json:"-"`
+	PolygonDAIContract   string `json:"-"`
+	ArbitrumUSDTContract string `json:"-"`
+	ArbitrumUSDCContract string `json:"-"`
+	ArbitrumDAIContract  string `json:"-"`
+	BaseUSDTContract     string `json:"-"`
+	BaseUSDCContract     string `json:"-"`
+	BaseDAIContract      string `json:"-"`
 }
 
 // LoadDotEnv loads .env from the current working directory. Missing .env is
@@ -341,11 +355,24 @@ func Load() *Config {
 				CoinGeckoKey: os.Getenv("COINGECKO_API_KEY"),
 			},
 			Crypto: CryptoConfig{
-				WebhookSecret:  os.Getenv("CRYPTO_WEBHOOK_SECRET"),
-				EthereumRPCURL: os.Getenv("ETHEREUM_RPC_URL"),
-				PolygonRPCURL:  os.Getenv("POLYGON_RPC_URL"),
-				ArbitrumRPCURL: os.Getenv("ARBITRUM_RPC_URL"),
-				BaseRPCURL:     os.Getenv("BASE_RPC_URL"),
+				WebhookSecret:        os.Getenv("CRYPTO_WEBHOOK_SECRET"),
+				LiveMode:             getEnvBool("CRYPTO_LIVE_MODE", false),
+				BinanceAPIKey:        os.Getenv("CRYPTO_BINANCE_API_KEY"),
+				BinanceAPISecret:     os.Getenv("CRYPTO_BINANCE_API_SECRET"),
+				EthereumRPCURL:       os.Getenv("ETHEREUM_RPC_URL"),
+				PolygonRPCURL:        os.Getenv("POLYGON_RPC_URL"),
+				ArbitrumRPCURL:       os.Getenv("ARBITRUM_RPC_URL"),
+				BaseRPCURL:           os.Getenv("BASE_RPC_URL"),
+				MinConfirmations:     getEnvInt("CRYPTO_MIN_CONFIRMATIONS", 6),
+				PolygonUSDTContract:  os.Getenv("POLYGON_USDT_CONTRACT"),
+				PolygonUSDCContract:  os.Getenv("POLYGON_USDC_CONTRACT"),
+				PolygonDAIContract:   os.Getenv("POLYGON_DAI_CONTRACT"),
+				ArbitrumUSDTContract: os.Getenv("ARBITRUM_USDT_CONTRACT"),
+				ArbitrumUSDCContract: os.Getenv("ARBITRUM_USDC_CONTRACT"),
+				ArbitrumDAIContract:  os.Getenv("ARBITRUM_DAI_CONTRACT"),
+				BaseUSDTContract:     os.Getenv("BASE_USDT_CONTRACT"),
+				BaseUSDCContract:     os.Getenv("BASE_USDC_CONTRACT"),
+				BaseDAIContract:      os.Getenv("BASE_DAI_CONTRACT"),
 			},
 		},
 		CEX: CEXConfig{
@@ -376,6 +403,18 @@ func getEnv(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func getEnvInt(key string, def int) int {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return def
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed <= 0 {
+		return def
+	}
+	return parsed
 }
 
 func getEnvInt64(key string, def int64) int64 {

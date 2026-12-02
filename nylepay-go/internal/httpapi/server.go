@@ -69,6 +69,9 @@ type Server struct {
 	bankWebhookSecret   string
 	bankProvider        bankRailProvider
 	cexService          cexAccountService
+	cryptoConfig        config.CryptoConfig
+	cryptoCEXConfig     config.CEXConfig
+	cryptoTrading       cryptoTradingOperations
 	bankCallbackURL     string
 	paystackCard        *card.PaystackClient
 	stripeCard          *card.StripeClient
@@ -105,6 +108,30 @@ type bankDepositStore interface {
 
 type cryptoWalletBackend interface {
 	CreateCryptoWallet(context.Context, int64, string, string) (store.CryptoWalletResult, error)
+}
+
+type cryptoOperationsBackend interface {
+	cryptoWalletBackend
+	CryptoWalletByUserChain(context.Context, int64, string) (store.CryptoWalletRecord, error)
+	ProcessOnChainDeposit(context.Context, store.OnChainDepositInput) (models.Transaction, bool, error)
+	CryptoDepositByHash(context.Context, int64, string) (models.Transaction, error)
+	ConfirmOnChainDeposit(context.Context, int64, string, int, int) (models.Transaction, error)
+	InitiateOnChainWithdrawal(context.Context, store.OnChainWithdrawalInput) (models.Transaction, error)
+	OnChainWithdrawalByID(context.Context, int64, int64) (models.Transaction, error)
+	ClaimOnChainWithdrawal(context.Context, int64, int64) (models.Transaction, error)
+	UpdateOnChainWithdrawal(context.Context, int64, int64, string, string, string) (models.Transaction, error)
+	ReserveCryptoSwap(context.Context, store.CryptoSwapReservation) (models.Transaction, error)
+	MarkCryptoSwapProcessing(context.Context, int64, string) error
+	CompleteCryptoSwap(context.Context, int64, string, string, decimal.Decimal, decimal.Decimal) (models.Transaction, decimal.Decimal, error)
+	FailCryptoSwap(context.Context, int64, string, string) error
+	ReserveCryptoWithdrawal(context.Context, int64, string, decimal.Decimal, string) (models.Transaction, error)
+	UpdateCryptoWithdrawal(context.Context, int64, int64, string, string, string) (models.Transaction, error)
+}
+
+type cryptoTradingOperations interface {
+	ExchangeRate(context.Context, string, string) (decimal.Decimal, error)
+	PlaceMarketOrder(context.Context, string, string, string, string) (map[string]any, error)
+	Withdraw(context.Context, string, decimal.Decimal, string, string) (map[string]any, error)
 }
 
 type identitySubmissionBackend interface {
@@ -319,6 +346,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/card/webhook/paystack", s.paystackCardWebhook)
 	mux.HandleFunc("POST /api/card/webhook/stripe", s.stripeCardWebhook)
 	mux.HandleFunc("GET /api/card/paystack/verify/{reference}", s.verifyPaystackCard)
+	mux.HandleFunc("GET /api/crypto/deposit-address", s.cryptoDepositAddress)
+	mux.HandleFunc("POST /api/crypto/swap", s.cryptoSwap)
+	mux.HandleFunc("POST /api/crypto/withdraw-to-cex", s.cryptoWithdrawToCEX)
+	mux.HandleFunc("POST /api/crypto/webhook/deposit", s.cryptoDepositWebhook)
+	mux.HandleFunc("POST /api/crypto/deposit/{txHash}/confirm", s.confirmCryptoDeposit)
+	mux.HandleFunc("POST /api/crypto/withdraw/initiate", s.initiateOnChainWithdrawal)
+	mux.HandleFunc("POST /api/crypto/withdraw/{transactionId}/confirm", s.confirmOnChainWithdrawal)
+	mux.HandleFunc("GET /api/crypto/withdraw/{transactionId}/status", s.onChainWithdrawalStatus)
 	mux.HandleFunc("GET /api/admin/metrics", s.adminOnly(s.adminMetrics))
 	mux.HandleFunc("GET /api/admin/transactions", s.adminOnly(s.adminTransactions))
 	mux.HandleFunc("PUT /api/admin/transactions/{id}/status", s.adminOnly(s.adminUpdateTransactionStatus))
@@ -377,6 +412,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			r.URL.Path == "/api/payments/webhook/bank" ||
 			r.URL.Path == "/api/card/webhook/paystack" ||
 			r.URL.Path == "/api/card/webhook/stripe" ||
+			r.URL.Path == "/api/crypto/webhook/deposit" ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/merchant/") ||
 			strings.HasPrefix(r.URL.Path, "/api/merchant/pay/") ||
 			strings.HasPrefix(r.URL.Path, "/checkout/") {
