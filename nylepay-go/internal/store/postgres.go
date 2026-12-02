@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,6 +81,8 @@ CREATE TABLE IF NOT EXISTS users (
     email VARCHAR(255) NOT NULL UNIQUE,
     password VARCHAR(255) NOT NULL,
     email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    email_verification_token VARCHAR(255),
+    email_verification_expires_at TIMESTAMP,
     role VARCHAR(32) NOT NULL DEFAULT 'USER',
     account_number VARCHAR(32) UNIQUE,
     mpesa_number VARCHAR(32) UNIQUE,
@@ -93,15 +96,29 @@ CREATE TABLE IF NOT EXISTS users (
     kyc_reference VARCHAR(255),
     kyc_verified_at TIMESTAMP,
     otp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    otp_secret VARCHAR(255),
     app_pin_hash VARCHAR(255),
     app_pin_updated_at TIMESTAMP,
     app_last_unlock_at TIMESTAMP,
     account_status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
     failed_login_attempts INTEGER NOT NULL DEFAULT 0,
     lockout_until TIMESTAMP,
+    legal_hold_authority VARCHAR(255),
+    legal_hold_reference VARCHAR(255),
+    legal_hold_reason TEXT,
+    legal_hold_until TIMESTAMP,
+    legal_hold_updated_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mpesa_verified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_token VARCHAR(255);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_expires_at TIMESTAMP;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_secret VARCHAR(255);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_hold_authority VARCHAR(255);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_hold_reference VARCHAR(255);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_hold_reason TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_hold_until TIMESTAMP;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_hold_updated_at TIMESTAMP;
 CREATE TABLE IF NOT EXISTS auth_challenges (
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     purpose VARCHAR(64) NOT NULL,
@@ -174,7 +191,44 @@ CREATE TABLE IF NOT EXISTS transactions (
     route_group VARCHAR(64)
 );
 CREATE INDEX IF NOT EXISTS idx_transactions_user_timestamp ON transactions(user_id, timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_transactions_user_status ON transactions(user_id, status);`
+CREATE INDEX IF NOT EXISTS idx_transactions_user_status ON transactions(user_id, status);
+CREATE TABLE IF NOT EXISTS checkout_sessions (
+    id BIGSERIAL PRIMARY KEY,
+    merchant_id BIGINT NOT NULL,
+    customer_id BIGINT,
+    amount NUMERIC(38, 18) NOT NULL,
+    currency VARCHAR(16),
+    description TEXT,
+    provider VARCHAR(64),
+    payment_method VARCHAR(64),
+    customer_email VARCHAR(255),
+    customer_phone VARCHAR(32),
+    provider_intent_id VARCHAR(255),
+    reference VARCHAR(255) UNIQUE,
+    status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+    redirect_url TEXT,
+    callback_url TEXT,
+    metadata TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_checkout_sessions_merchant_created ON checkout_sessions(merchant_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS webhook_delivery_logs (
+    id BIGSERIAL PRIMARY KEY,
+    event_id VARCHAR(64) NOT NULL,
+    merchant_id BIGINT NOT NULL,
+    event_type VARCHAR(64),
+    payload TEXT,
+    status VARCHAR(32),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_http_status INTEGER,
+    last_error TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_attempt_at TIMESTAMP,
+    next_retry_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_wdl_merchant_status ON webhook_delivery_logs(merchant_id, status);
+CREATE INDEX IF NOT EXISTS idx_wdl_status_next_retry ON webhook_delivery_logs(status, next_retry_at);`
 	for _, statement := range strings.Split(schema, ";") {
 		if strings.TrimSpace(statement) == "" {
 			continue
@@ -818,18 +872,22 @@ const userColumns = `id, COALESCE(full_name, ''), email, password,
     COALESCE(bank_verification_status, 'NONE'), COALESCE(crypto_address, ''),
     COALESCE(kyc_status, 'NONE'), COALESCE(kyc_provider, ''), COALESCE(kyc_reference, ''),
     kyc_verified_at, COALESCE(otp_enabled, FALSE), COALESCE(failed_login_attempts, 0),
-    lockout_until, COALESCE(account_status, 'ACTIVE'), created_at`
+    lockout_until, COALESCE(account_status, 'ACTIVE'), created_at,
+    COALESCE(legal_hold_authority, ''), COALESCE(legal_hold_reference, ''),
+    COALESCE(legal_hold_reason, ''), legal_hold_until, legal_hold_updated_at`
 
 func scanUser(row *sql.Row) (models.User, error) {
 	var user models.User
-	var kycVerifiedAt, lockoutUntil sql.NullTime
+	var kycVerifiedAt, lockoutUntil, legalHoldUntil, legalHoldUpdatedAt sql.NullTime
 	err := row.Scan(
 		&user.ID, &user.FullName, &user.Email, &user.Password, &user.EmailVerified,
 		&user.Role, &user.AccountNumber, &user.MpesaNumber, &user.MpesaVerified,
 		&user.BankAccountNumber,
 		&user.BankName, &user.BankVerificationStatus, &user.CryptoAddress, &user.KycStatus,
 		&user.KycProvider, &user.KycReference, &kycVerifiedAt, &user.OTPEnabled,
-		&user.FailedLoginAttempts, &lockoutUntil, &user.AccountStatus, &user.CreatedAt)
+		&user.FailedLoginAttempts, &lockoutUntil, &user.AccountStatus, &user.CreatedAt,
+		&user.LegalHoldAuthority, &user.LegalHoldReference, &user.LegalHoldReason,
+		&legalHoldUntil, &legalHoldUpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.User{}, ErrNotFound
 	}
@@ -838,6 +896,12 @@ func scanUser(row *sql.Row) (models.User, error) {
 	}
 	if lockoutUntil.Valid {
 		user.LockoutUntil = &lockoutUntil.Time
+	}
+	if legalHoldUntil.Valid {
+		user.LegalHoldUntil = &legalHoldUntil.Time
+	}
+	if legalHoldUpdatedAt.Valid {
+		user.LegalHoldUpdatedAt = &legalHoldUpdatedAt.Time
 	}
 	return user, err
 }
@@ -1655,6 +1719,63 @@ func (p *Postgres) Transfer(ctx context.Context, fromID, toID int64, currency st
 		return decimal.Zero, decimal.Zero, err
 	}
 	if err = setBalance(ctx, tx, wallets[toID], currency, toBalance); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	transferReference := fmt.Sprintf("TRF_%d_%d_%d", time.Now().UnixNano(), fromID, toID)
+	senderMetadata := map[string]any{
+		"transferReference":   transferReference,
+		"recipientUserId":     toID,
+		"recipientIdentifier": strconv.FormatInt(toID, 10),
+		"reversalStatus":      "NONE",
+	}
+	encodedSenderMetadata, err := json.Marshal(senderMetadata)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	senderCode, err := newTransactionCode("TRFOUT")
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	var senderTransactionID int64
+	if err := tx.QueryRowContext(ctx, `
+INSERT INTO transactions
+    (user_id, type, provider, amount, currency, status, external_id, transaction_code, metadata)
+VALUES ($1, 'TRANSFER_OUT', 'NYLEPAY', $2, $3, 'COMPLETED', $4, $5, $6)
+RETURNING id`,
+		fromID, amount.Neg().String(), currency, transferReference+"_OUT",
+		senderCode, string(encodedSenderMetadata)).Scan(&senderTransactionID); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	recipientCode, err := newTransactionCode("TRFIN")
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	recipientMetadata, err := json.Marshal(map[string]any{
+		"transferReference":   transferReference,
+		"senderUserId":        fromID,
+		"senderTransactionId": senderTransactionID,
+	})
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	var recipientTransactionID int64
+	if err := tx.QueryRowContext(ctx, `
+INSERT INTO transactions
+    (user_id, type, provider, amount, currency, status, external_id, transaction_code, metadata)
+VALUES ($1, 'TRANSFER_IN', 'NYLEPAY', $2, $3, 'COMPLETED', $4, $5, $6)
+RETURNING id`,
+		toID, amount.String(), currency, transferReference+"_IN",
+		recipientCode, string(recipientMetadata)).Scan(&recipientTransactionID); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	senderMetadata["recipientTransactionId"] = recipientTransactionID
+	encodedSenderMetadata, err = json.Marshal(senderMetadata)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE transactions SET metadata = $2, updated_at = CURRENT_TIMESTAMP
+WHERE id = $1`, senderTransactionID, string(encodedSenderMetadata)); err != nil {
 		return decimal.Zero, decimal.Zero, err
 	}
 	if err = tx.Commit(); err != nil {

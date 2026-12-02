@@ -9,10 +9,10 @@
 At the time of this comparison:
 
 - Java registers **110 method-level controller routes** across 20 controllers.
-- Go registers **42 `/api/...` routes** (plus `GET /healthz`).
-- Matching by HTTP method and route pattern, **68 Java API routes remain absent from Go**.
+- Go registers **58 `/api/...` routes** (plus `GET /healthz`).
+- Matching by HTTP method and route pattern, **52 Java API routes remain absent from Go**.
 - One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
-- Route matching alone does not establish request/response or business-rule parity for the 26 other matching routes.
+- Route matching alone does not establish request/response or business-rule parity for other matching routes.
 
 The Java Airtel Money and PesaLink route adapters contain sandbox behavior and explicitly do not provide a live adapter when live mode is enabled. Their existence in Java should not be treated as proof that production provider behavior is already complete.
 
@@ -64,30 +64,32 @@ Sandbox and production secret keys are encrypted at rest with `SECURITY_ENCRYPTI
 
 KYC submission reuses the Smile Identity integration and Java request fields; identity documents are not echoed or logged. The callback validates Smile ID's signed timestamp and freshness window before applying a result, and successful verification assigns an account number. Go does not auto-approve submissions when the provider is disabled. The displayed unverified monthly limit is not yet enforced by transaction routes; `canTransact` and AML screening remain gaps.
 
+### Administration and compliance — DONE (16/16 routes)
+
+| Method | Java route | Go status |
+|---|---|---|
+| GET | `/api/admin/metrics` | Done |
+| GET | `/api/admin/transactions` | Done |
+| PUT | `/api/admin/transactions/{id}/status` | Done |
+| POST | `/api/admin/transactions/{id}/reversal/resolve` | Done |
+| GET | `/api/admin/users` | Done |
+| GET | `/api/admin/users/{userId}` | Done |
+| GET | `/api/admin/users/search` | Done |
+| POST | `/api/admin/users/gdpr-erasure` | Done |
+| GET | `/api/admin/transaction-record` | Done |
+| GET | `/api/admin/merchants/metrics` | Done |
+| GET | `/api/admin/merchants` | Done |
+| GET | `/api/admin/merchants/{merchantId}` | Done |
+| POST | `/api/admin/merchants/{merchantId}/approval` | Done |
+| POST | `/api/admin/users/{userId}/legal-hold` | Done |
+| GET | `/api/admin/webhooks/failed` | Done |
+| POST | `/api/admin/webhooks/{id}/retry` | Done |
+
+Every admin route checks the authenticated user's current database role. User details and searches are privacy-safe; GDPR erasure anonymizes account and merchant data while retaining financial records. Deposit completion and transfer reversal update wallet balances and transaction records atomically. Failed webhook retry matches Java's queued `RETRYING` state.
+
 ## Remaining missing API routes
 
 `{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
-
-### Administration and compliance — 16
-
-| Method | Java route |
-|---|---|
-| GET | `/api/admin/metrics` |
-| GET | `/api/admin/transactions` |
-| PUT | `/api/admin/transactions/{id}/status` |
-| POST | `/api/admin/transactions/{id}/reversal/resolve` |
-| GET | `/api/admin/users` |
-| GET | `/api/admin/users/{userId}` |
-| GET | `/api/admin/users/search` |
-| POST | `/api/admin/users/gdpr-erasure` |
-| GET | `/api/admin/transaction-record` |
-| GET | `/api/admin/merchants/metrics` |
-| GET | `/api/admin/merchants` |
-| GET | `/api/admin/merchants/{merchantId}` |
-| POST | `/api/admin/merchants/{merchantId}/approval` |
-| POST | `/api/admin/users/{userId}/legal-hold` |
-| GET | `/api/admin/webhooks/failed` |
-| POST | `/api/admin/webhooks/{id}/retry` |
 
 ### Merchant and checkout — 11
 
@@ -235,7 +237,7 @@ The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP,
 - **Merchant lifecycle (`MerchantService`)**: `registerMerchant`, `getOrCreateSandboxWorkspace`, `registerOrUpdateBusiness`, `createPaymentLink`, merchant session queries, and `activateMerchant`.
 - **Refunds and settlements (`RefundService`, `SettlementService`)**: `initiateRefund`, `processPendingSettlements`, `settleMerchantRealTime`, and `settle`.
 - **Merchant webhooks (`WebhookDeliveryService`)**: `deliverPaymentSuccess`, `deliverRefundSuccess`, `retryFailedDeliveries`, `adminRetry`, and `getFailedDeliveries`, including failed-delivery persistence and scheduled retries.
-- **Administration (`AdminService`)**: `getDashboardMetrics`, paginated transaction/user/merchant queries, user/merchant detail, privacy-safe search, transaction-record lookup, `eraseUserForGdpr`, merchant approval, and legal-hold workflows.
+- **Administration (`AdminService`)**: the 16 controller routes are implemented in Go HTTP/store code. The admin role guard, privacy-safe lookup, transaction records, GDPR anonymization, merchant approval, legal holds, and webhook retry are covered; Java's unexposed paginated user-directory service method and audit logging are not ported.
 - **Fraud checks (`AntiFraudService`)**: `checkTransaction`, `checkTransactionWithBeneficiary`, and `checkWithdrawal`, including velocity/daily-limit/rapid-fire checks, beneficiary and location signals, soft flags, and fraud blocking.
 - **Audit logging (`AuditLogService`)**: event/login/fraud/payment/KYC/admin-action logging; `getUserAuditLog`, `getRecentFraudAlerts`, `exportUserAuditTrail`, `countRecentFailedLogins`, and `countIpEvents`.
 
@@ -251,7 +253,8 @@ This accounts for all **42 Java service-layer source files**. "Core counterpart"
 
 | Java package | Java service classes | Go status |
 |---|---|---|
-| Core services | `AdminService`, `AntiFraudService`, `AuditLogService`, `BankTransferService`, `BinanceApiClient`, `CryptoExchangeService`, `FxRateService`, `TransactionMaintenanceService` | No equivalent service implementation |
+| Core services | `AdminService` | Core admin routes implemented in Go HTTP/store code; Java-only unexposed user-directory method remains absent |
+| Core services | `AntiFraudService`, `AuditLogService`, `BankTransferService`, `BinanceApiClient`, `CryptoExchangeService`, `FxRateService`, `TransactionMaintenanceService` | No equivalent service implementation |
 | Core services | `OtpService` | Core OTP and 2FA flows implemented; Java's payment-operation helper has no controller callers |
 | Core services | `EmailService` | Partial: welcome, business verification, reset, and OTP email are wired; transaction notifications remain absent |
 | Core services | `MpesaService` | Partial: core M-Pesa deposit/withdrawal and M-Pesa number verification exist; additional Java operations are listed above |
@@ -276,6 +279,8 @@ Go's `internal/store/postgres.go` creates these tables:
 - `crypto_wallets`
 - `transactions`
 - `merchants` (business workspace and registration fields)
+- `checkout_sessions`
+- `webhook_delivery_logs`
 
 The following Java entity/repository-backed data has no corresponding Go table/repository implementation:
 
@@ -285,21 +290,18 @@ The following Java entity/repository-backed data has no corresponding Go table/r
 - `user_bank_details`
 - `refunds`
 - `user_exchange_keys`
-- `checkout_sessions`
-- `webhook_delivery_logs`
-
-The Go `users` struct also declares fields not present in the Go `users` table schema (including email-verification tokens/expiry, OTP secret, and legal-hold fields). Their struct definitions do not make those flows persist or work.
+The Go schema now includes the email-verification, OTP-secret, and legal-hold fields used by the implemented flows. These schema additions are applied by `EnsureSchema`; no `.env` database migration was run during this implementation.
 
 ## Cross-cutting gaps
 
 - **Rate limiting**: Go enforces per-user/per-purpose challenge rate limits in PostgreSQL. Java's broader `RateLimitFilter` behavior remains unimplemented; Redis configuration alone is not rate limiting.
-- **Merchant authentication and authorization**: Java has `MerchantAuthFilter` and role-sensitive administrative/merchant operations; the corresponding merchant API and authorization flows are absent.
+- **Merchant authentication and authorization**: Java has `MerchantAuthFilter` and merchant API authorization flows; the admin routes now check the authenticated user's current database role, but merchant API authentication remains absent.
 - **Sensitive-data encryption**: crypto-wallet private keys and merchant API secrets are encrypted at rest with `SECURITY_ENCRYPTION_KEY`; exchange-key encryption remains absent.
-- **Operational administration**: Java has admin initialization, API documentation configuration, and broader exception/security configuration. Only the portions explicitly covered by Go routes and middleware should be considered ported; the missing admin flows above remain gaps.
+- **Operational administration**: Java has admin initialization, API documentation configuration, and broader exception/security configuration. The admin routes listed as complete are implemented; initialization, documentation, and broader configuration remain gaps.
 
 ## Java deletion decision
 
-This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 68 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
+This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 52 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
 
 ## Source basis
 
