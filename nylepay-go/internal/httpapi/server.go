@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nyle/nylepay/internal/auth"
+	"github.com/nyle/nylepay/internal/card"
 	"github.com/nyle/nylepay/internal/config"
 	"github.com/nyle/nylepay/internal/dto"
 	"github.com/nyle/nylepay/internal/identity"
@@ -69,6 +70,8 @@ type Server struct {
 	bankProvider        bankRailProvider
 	cexService          cexAccountService
 	bankCallbackURL     string
+	paystackCard        *card.PaystackClient
+	stripeCard          *card.StripeClient
 }
 
 type UserIdentityOptions struct {
@@ -311,6 +314,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/payments/cex/connect", s.connectCEX)
 	mux.HandleFunc("GET /api/payments/cex/{userId}/balances", s.cexBalances)
 	mux.HandleFunc("POST /api/payments/cex/withdraw", s.cexWithdraw)
+	mux.HandleFunc("POST /api/card/paystack/initiate", s.initiatePaystackCard)
+	mux.HandleFunc("POST /api/card/stripe/initiate", s.initiateStripeCard)
+	mux.HandleFunc("POST /api/card/webhook/paystack", s.paystackCardWebhook)
+	mux.HandleFunc("POST /api/card/webhook/stripe", s.stripeCardWebhook)
+	mux.HandleFunc("GET /api/card/paystack/verify/{reference}", s.verifyPaystackCard)
 	mux.HandleFunc("GET /api/admin/metrics", s.adminOnly(s.adminMetrics))
 	mux.HandleFunc("GET /api/admin/transactions", s.adminOnly(s.adminTransactions))
 	mux.HandleFunc("PUT /api/admin/transactions/{id}/status", s.adminOnly(s.adminUpdateTransactionStatus))
@@ -367,6 +375,8 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			r.URL.Path == "/api/payments/webhook/mpesa/timeout" ||
 			r.URL.Path == "/api/payments/webhook/mpesa/b2b" ||
 			r.URL.Path == "/api/payments/webhook/bank" ||
+			r.URL.Path == "/api/card/webhook/paystack" ||
+			r.URL.Path == "/api/card/webhook/stripe" ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/merchant/") ||
 			strings.HasPrefix(r.URL.Path, "/api/merchant/pay/") ||
 			strings.HasPrefix(r.URL.Path, "/checkout/") {

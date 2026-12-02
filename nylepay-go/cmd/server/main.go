@@ -11,6 +11,7 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/nyle/nylepay/internal/card"
 	"github.com/nyle/nylepay/internal/cex"
 	"github.com/nyle/nylepay/internal/config"
 	"github.com/nyle/nylepay/internal/email"
@@ -81,6 +82,10 @@ func main() {
 		},
 	)
 	api.ConfigurePaymentWebhookSecrets(cfg.Mpesa.WebhookSecret, cfg.Providers.Flutterwave.WebhookSecret)
+	api.ConfigureCardPaymentServices(
+		card.NewPaystackClient(cfg.Providers.Paystack, nil),
+		card.NewStripeClient(cfg.Providers.Stripe, nil),
+	)
 	api.ConfigurePaymentRailServices(
 		flutterwave.NewClient(cfg.Providers.Flutterwave, nil),
 		cex.NewService(repository, cfg.EncryptionSecretKey, cfg.CEX, nil),

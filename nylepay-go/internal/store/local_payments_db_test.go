@@ -67,13 +67,20 @@ func (c *localPaymentConn) QueryContext(_ context.Context, query string, args []
 	case strings.Contains(query, "COUNT(*) FILTER"):
 		return localPaymentResult([]string{"hourly_count", "rapid_count"},
 			c.script.hourlyCount, c.script.rapidCount), nil
+	case strings.Contains(query, "SELECT EXISTS(SELECT 1 FROM users"):
+		return localPaymentResult([]string{"exists"}, true), nil
 	case strings.Contains(query, "SELECT id FROM wallets"):
 		return localPaymentResult([]string{"id"}, int64(11)), nil
 	case strings.Contains(query, "SELECT amount FROM wallet_balances"):
 		return localPaymentResult([]string{"amount"}, c.script.balance), nil
 	case strings.Contains(query, "INSERT INTO transactions"):
+		if strings.Contains(query, "'DEPOSIT'") {
+			return localPaymentResult(transactionResultColumns, cardPaymentTransactionValues(args)...), nil
+		}
 		return localPaymentResult(transactionResultColumns, localPaymentTransactionValues(args)...), nil
 	case strings.Contains(query, "WHERE type = 'LOCAL_PAYMENT'"):
+		return localPaymentResult(transactionResultColumns, c.script.transactionValues()...), nil
+	case strings.Contains(query, "FROM transactions") && strings.Contains(query, "external_id = $1 FOR UPDATE"):
 		return localPaymentResult(transactionResultColumns, c.script.transactionValues()...), nil
 	case strings.Contains(query, "FROM transactions WHERE id = $1 FOR UPDATE"):
 		return localPaymentResult(transactionResultColumns, c.script.transactionValues()...), nil
@@ -94,9 +101,13 @@ func (c *localPaymentConn) ExecContext(_ context.Context, query string, args []d
 		if len(args) == 3 {
 			c.script.status = driverValueString(args[1].Value)
 			c.script.metadata = driverValueString(args[2].Value)
-		} else {
+		} else if strings.Contains(query, "status = 'FAILED'") {
 			c.script.status = "FAILED"
 			c.script.metadata = driverValueString(args[1].Value)
+		} else if strings.Contains(query, "status = 'COMPLETED'") {
+			c.script.status = "COMPLETED"
+		} else {
+			c.script.status = driverValueString(args[1].Value)
 		}
 		c.script.transactionUpdates++
 		return driver.RowsAffected(1), nil
@@ -145,14 +156,32 @@ type localPaymentScript struct {
 	transactionCode    string
 	provider           string
 	destinationRail    string
+	transactionType    string
+	currency           string
 	transactionUpdates int
 }
 
 func (s *localPaymentScript) transactionValues() []driver.Value {
+	transactionType := s.transactionType
+	if transactionType == "" {
+		transactionType = "LOCAL_PAYMENT"
+	}
+	currency := s.currency
+	if currency == "" {
+		currency = "KSH"
+	}
 	return []driver.Value{
-		s.transactionID, s.userID, "LOCAL_PAYMENT", s.provider, s.amount, "KSH",
+		s.transactionID, s.userID, transactionType, s.provider, s.amount, currency,
 		s.status, time.Now(), time.Now(), s.externalID, s.metadata, s.transactionCode,
 		"NYLEPAY_WALLET", s.destinationRail, "",
+	}
+}
+
+func cardPaymentTransactionValues(args []driver.NamedValue) []driver.Value {
+	now := time.Now()
+	return []driver.Value{
+		int64(601), args[0].Value, "DEPOSIT", args[1].Value, args[2].Value, args[3].Value,
+		"PENDING", now, now, args[4].Value, "", args[5].Value, "CARD", "", "",
 	}
 }
 

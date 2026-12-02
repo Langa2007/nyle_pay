@@ -9,8 +9,8 @@
 At the time of this comparison:
 
 - Java registers **110 method-level controller routes** across 20 controllers.
-- Go registers **82 `/api/...` routes** (plus `GET /healthz` and the hosted checkout route).
-- Matching by HTTP method and route pattern, **27 Java routes remain absent from Go**.
+- Go registers **91 `/api/...` routes** (plus `GET /healthz` and the hosted checkout route).
+- Matching by HTTP method and route pattern, **18 Java routes remain absent from Go**.
 - One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
 - Route matching alone does not establish request/response or business-rule parity for other matching routes.
 
@@ -133,28 +133,32 @@ These routes use the encrypted merchant secret key (`npy_sec_...` or `npy_test_s
 
 Flutterwave and CEX live calls are opt-in. The bank-to-M-Pesa route mirrors Java's Flutterwave outbound bank-transfer contract; it does not debit the user's bank account. M-Pesa dispatch status is recorded as submitted, rejected, or unknown, but its final disbursement callback is not linked back to this route. Visa remains a queued withdrawal because Java has no live Visa settlement provider. Callback secrets and provider credentials come from environment-backed configuration; credentials are not included in responses or logs. These limits, wallet-transfer fee/receipt differences, and the remaining gaps below mean Java deletion is still unsafe.
 
+### Local M-Pesa payments — DONE (4/4 routes)
+
+| Method | Java route | Go status |
+|---|---|---|
+| POST | `/api/payments/local/till` | Done |
+| POST | `/api/payments/local/paybill` | Done |
+| POST | `/api/payments/local/pochi` | Done |
+| POST | `/api/payments/local/send` | Done |
+
+The Go routes reserve wallet funds transactionally, apply the Java fee bands and blocking KYC/fraud limits, and reconcile provider callbacks idempotently. Failed/timed-out Till, Paybill, and Pochi callbacks refund principal only to match Java; definitive provider-initiation rejection reverses the full reservation. Send Money callback refunds are a Go extension because Java has no equivalent callback flow. Java audit/email notifications and soft fraud-alert behavior remain outstanding.
+
+### Cards — DONE (5/5 routes)
+
+| Method | Java route | Go status |
+|---|---|---|
+| POST | `/api/card/paystack/initiate` | Done |
+| POST | `/api/card/stripe/initiate` | Done |
+| POST | `/api/card/webhook/paystack` | Done |
+| POST | `/api/card/webhook/stripe` | Done |
+| GET | `/api/card/paystack/verify/{reference}` | Done |
+
+Initiation and Paystack verification require JWT authentication. Paystack HMAC-SHA512 and Stripe timestamped HMAC-SHA256 signatures are checked against the raw webhook body before processing; successful events credit the wallet and finalize the transaction atomically and idempotently. Card data is entered with the provider and is not stored by Go. The Java AML KES threshold behavior for these endpoints is preserved; separate AML service and saved-card persistence gaps remain listed below.
+
 ## Remaining missing API routes
 
 `{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
-
-### Local M-Pesa payments — 4
-
-| Method | Java route |
-|---|---|
-| POST | `/api/payments/local/till` |
-| POST | `/api/payments/local/paybill` |
-| POST | `/api/payments/local/pochi` |
-| POST | `/api/payments/local/send` |
-
-### Cards — 5
-
-| Method | Java route |
-|---|---|
-| POST | `/api/card/paystack/initiate` |
-| POST | `/api/card/stripe/initiate` |
-| POST | `/api/card/webhook/paystack` |
-| POST | `/api/card/webhook/stripe` |
-| GET | `/api/card/paystack/verify/{reference}` |
 
 ### Crypto and on-chain — 8
 
@@ -199,7 +203,7 @@ Flutterwave and CEX live calls are opt-in. The bank-to-M-Pesa route mirrors Java
 |---|---|
 | GET | `/api/sandbox/health` |
 
-**Total remaining absent routes: 38.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
+**Total remaining absent routes: 18.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
 
 ## Partial route behavior
 
@@ -207,7 +211,7 @@ Flutterwave and CEX live calls are opt-in. The bank-to-M-Pesa route mirrors Java
 
 The Go route invokes the M-Pesa withdrawal handler. It does not implement the broader Java payment-controller withdrawal behavior across the other supported methods/rails. Treat this API as **partial**, not as Java-equivalent.
 
-The other 26 overlapping method/path pairs are only route-level matches. Their behavioral parity (validation, response shape, state changes, provider behavior, and error handling) still needs endpoint-by-endpoint verification before Java can be removed.
+The other 91 overlapping method/path pairs are only route-level matches. Their behavioral parity (validation, response shape, state changes, provider behavior, and error handling) still needs endpoint-by-endpoint verification before Java can be removed.
 
 ## Missing or incomplete service functions
 
@@ -217,7 +221,7 @@ The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP,
 
 - **OTP/2FA (`OtpService`)**: request, verification, enable/disable, rate limits, and login challenge are implemented. Java's `requiresOtp` helper has no callers in Java controllers, so it has no separate route behavior to port.
 - **Account recovery and verification**: business-access request/confirmation, password reset, M-Pesa verification, and Smile Identity submission are implemented. KYC result processing is implemented; AML workflows remain absent.
-- **KYC/AML (`KycService`, `AmlScreeningService`)**: Smile Identity submission, `processKycWebhook`, and `getKycStatus` are implemented. The `canTransact` monthly-limit enforcement and `screenTransaction` AML risk decisions remain missing.
+- **KYC/AML (`KycService`, `AmlScreeningService`)**: Smile Identity submission, `processKycWebhook`, and `getKycStatus` are implemented. Card deposits preserve Java's KES conversion and AML threshold decision; `canTransact` and AML screening for other transaction flows remain missing. Java's ComplyAdvantage call is itself a TODO, and no FRC report filing is implemented.
 - **Email notifications (`EmailService`)**: transaction notifications remain absent. Go Resend now handles registration welcome email, business-access verification, password reset, and security codes.
 
 ### Routing, FX, and banking
@@ -232,11 +236,11 @@ The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP,
 
 ### Payments, cards, crypto, and exchanges
 
-- **Card processing**: `CardPaymentService.initiatePaystackDeposit`, `initiateStripeDeposit`, `processPaystackPaymentSuccess`, and `processStripePaymentSuccess`; Paystack `initializeTransaction`, `verifyTransaction`, `refund`, and `verifyWebhookSignature`; Stripe `createPaymentIntent`, `refund`, and `verifyWebhook`.
+- **Card processing**: Paystack/Stripe initiation, Paystack verification, signed webhooks, and idempotent wallet credits are implemented. Provider refund methods (`PaystackCardService.refund`, `StripeCardService.refund`) remain absent; saved-card persistence also remains absent.
 - **Crypto exchange (`CryptoExchangeService`)**: `processIncomingDeposit`, `getOrCreateDepositAddress`, `withdrawToExternal`, `getExchangeRate`, and `swapCrypto`.
 - **CEX integrations**: Binance/Bybit live-mode `verifyConnection`, `fetchBalances`, encrypted credential persistence, `CexRoutingService.linkAccount`, and `getAggregatedBalances` are implemented. `placeMarketOrder`, `sellToFiat`, `withdrawOnChain`, `externalWithdraw`, and `autoRouteToMpesa` are not implemented; CEX-to-M-Pesa remains intentionally disabled per user choice.
 - **On-chain operations (`OnChainDepositService`, `OnChainWithdrawalService`)**: `verifyWebhookSignature`, `recordIncomingDeposit`, `finaliseDeposit`, `initiateWithdrawal`, and `confirmAndDispatch`.
-- **Expanded M-Pesa service operations**: `registerURLs`, `simulateC2B`, `getAccountBalance`, `payToTill`, `payToPaybill`, `payToPochi`, `validateCallback`, `extractTransactionDetails`, and `extractDisbursementDetails` are not exposed by Go routes.
+- **Expanded M-Pesa service operations**: `registerURLs`, `simulateC2B`, `getAccountBalance`, `validateCallback`, `extractTransactionDetails`, and `extractDisbursementDetails` are not exposed by Go routes. Local Till, Paybill, and Pochi payment routes are implemented.
 
 ### Merchants, audit, administration, and fraud
 
@@ -308,7 +312,7 @@ The Go schema now includes the email-verification, OTP-secret, and legal-hold fi
 
 ## Java deletion decision
 
-This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 38 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
+This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 18 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
 
 ## Source basis
 
