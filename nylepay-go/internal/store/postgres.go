@@ -1,0 +1,1298 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nyle/nylepay/internal/models"
+	"github.com/shopspring/decimal"
+)
+
+var (
+	ErrNotFound          = errors.New("resource not found")
+	ErrInsufficientFunds = errors.New("insufficient balance")
+	ErrDuplicateEmail    = errors.New("user with this email already exists")
+	ErrDuplicatePhone    = errors.New("MPesa number already registered")
+	ErrInactiveAccount   = errors.New("account cannot initiate outgoing transactions")
+)
+
+type Postgres struct {
+	db       *sql.DB
+	feeRates FeeRates
+}
+
+type FeeRates struct {
+	ExciseRate decimal.Decimal
+	VATRate    decimal.Decimal
+}
+
+func DefaultFeeRates() FeeRates {
+	return FeeRates{
+		ExciseRate: decimal.NewFromInt(15),
+		VATRate:    decimal.Zero,
+	}
+}
+
+func ParseFeeRates(exciseRate, vatRate string) (FeeRates, error) {
+	defaults := DefaultFeeRates()
+	excise := defaults.ExciseRate
+	if strings.TrimSpace(exciseRate) != "" {
+		parsed, err := decimal.NewFromString(exciseRate)
+		if err != nil || parsed.IsNegative() {
+			return FeeRates{}, errors.New("invalid M-Pesa excise rate")
+		}
+		excise = parsed
+	}
+	vat := defaults.VATRate
+	if strings.TrimSpace(vatRate) != "" {
+		parsed, err := decimal.NewFromString(vatRate)
+		if err != nil || parsed.IsNegative() {
+			return FeeRates{}, errors.New("invalid M-Pesa VAT rate")
+		}
+		vat = parsed
+	}
+	return FeeRates{ExciseRate: excise, VATRate: vat}, nil
+}
+
+func NewPostgres(db *sql.DB, configuredRates ...FeeRates) *Postgres {
+	rates := DefaultFeeRates()
+	if len(configuredRates) > 0 {
+		rates = configuredRates[0]
+	}
+	return &Postgres{db: db, feeRates: rates}
+}
+
+func (p *Postgres) EnsureSchema(ctx context.Context) error {
+	const schema = `
+CREATE TABLE IF NOT EXISTS users (
+    id BIGSERIAL PRIMARY KEY,
+    full_name VARCHAR(255) NOT NULL,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    password VARCHAR(255) NOT NULL,
+    email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    role VARCHAR(32) NOT NULL DEFAULT 'USER',
+    account_number VARCHAR(32) UNIQUE,
+    mpesa_number VARCHAR(32) UNIQUE,
+    bank_account_number VARCHAR(64),
+    bank_name VARCHAR(255),
+    bank_verification_status VARCHAR(32) NOT NULL DEFAULT 'NONE',
+    crypto_address VARCHAR(255),
+    kyc_status VARCHAR(32) NOT NULL DEFAULT 'NONE',
+    kyc_provider VARCHAR(64),
+    kyc_reference VARCHAR(255),
+    kyc_verified_at TIMESTAMP,
+    otp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    app_pin_hash VARCHAR(255),
+    app_pin_updated_at TIMESTAMP,
+    app_last_unlock_at TIMESTAMP,
+    account_status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+    failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+    lockout_until TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS wallets (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    default_currency VARCHAR(8) NOT NULL DEFAULT 'KSH',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_wallets_user_id ON wallets(user_id);
+CREATE TABLE IF NOT EXISTS wallet_balances (
+    wallet_id BIGINT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+    currency_code VARCHAR(8) NOT NULL,
+    amount NUMERIC(38, 18) NOT NULL DEFAULT 0,
+    PRIMARY KEY (wallet_id, currency_code)
+);
+CREATE TABLE IF NOT EXISTS transactions (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    type VARCHAR(64) NOT NULL,
+    provider VARCHAR(64),
+    amount NUMERIC(38, 18) NOT NULL,
+    currency VARCHAR(16) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    timestamp TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    external_id VARCHAR(255) UNIQUE,
+    metadata TEXT,
+    transaction_code VARCHAR(32) UNIQUE,
+    source_rail VARCHAR(32),
+    destination_rail VARCHAR(32),
+    route_group VARCHAR(64)
+);
+CREATE INDEX IF NOT EXISTS idx_transactions_user_timestamp ON transactions(user_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_transactions_user_status ON transactions(user_id, status);`
+	for _, statement := range strings.Split(schema, ";") {
+		if strings.TrimSpace(statement) == "" {
+			continue
+		}
+		if _, err := p.db.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type Registration struct {
+	FullName    string
+	Email       string
+	Password    string
+	MpesaNumber string
+	Currencies  []string
+}
+
+type BankDepositIntent struct {
+	UserID             int64
+	Amount             decimal.Decimal
+	Currency           string
+	BankCode           string
+	BankName           string
+	AccountNumber      string
+	AccountName        string
+	Country            string
+	RequestedReference string
+}
+
+type MpesaWithdrawalReservation struct {
+	Transaction models.Transaction
+	Fee         decimal.Decimal
+}
+
+func (p *Postgres) CreateUser(ctx context.Context, input Registration) (models.User, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return models.User{}, err
+	}
+	defer tx.Rollback()
+
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)`, input.Email).Scan(&exists); err != nil {
+		return models.User{}, err
+	}
+	if exists {
+		return models.User{}, ErrDuplicateEmail
+	}
+	if input.MpesaNumber != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE mpesa_number = $1)`, input.MpesaNumber).Scan(&exists); err != nil {
+			return models.User{}, err
+		}
+		if exists {
+			return models.User{}, ErrDuplicatePhone
+		}
+	}
+
+	var user models.User
+	err = tx.QueryRowContext(ctx, `
+INSERT INTO users (full_name, email, password, mpesa_number)
+VALUES ($1, $2, $3, NULLIF($4, ''))
+RETURNING id, full_name, email, password, role, account_status, failed_login_attempts, lockout_until, created_at`,
+		input.FullName, input.Email, input.Password, input.MpesaNumber,
+	).Scan(&user.ID, &user.FullName, &user.Email, &user.Password, &user.Role, &user.AccountStatus,
+		&user.FailedLoginAttempts, &user.LockoutUntil, &user.CreatedAt)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if strings.Contains(pgErr.ConstraintName, "mpesa") {
+				return models.User{}, ErrDuplicatePhone
+			}
+			return models.User{}, ErrDuplicateEmail
+		}
+		return models.User{}, err
+	}
+
+	var walletID int64
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO wallets (user_id) VALUES ($1) RETURNING id`, user.ID,
+	).Scan(&walletID)
+	if err != nil {
+		return models.User{}, err
+	}
+	for _, currency := range input.Currencies {
+		if _, err = tx.ExecContext(ctx,
+			`INSERT INTO wallet_balances (wallet_id, currency_code, amount) VALUES ($1, $2, 0)`,
+			walletID, currency,
+		); err != nil {
+			return models.User{}, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return models.User{}, err
+	}
+	return user, nil
+}
+
+func (p *Postgres) UserByEmail(ctx context.Context, email string) (models.User, error) {
+	return scanUser(p.db.QueryRowContext(ctx, `
+SELECT `+userColumns+`
+FROM users WHERE email = $1`, email))
+}
+
+func (p *Postgres) UserByID(ctx context.Context, id int64) (models.User, error) {
+	return scanUser(p.db.QueryRowContext(ctx, `
+SELECT `+userColumns+`
+FROM users WHERE id = $1`, id))
+}
+
+func (p *Postgres) UpdateMpesaNumber(ctx context.Context, userID int64, number string) (models.User, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return models.User{}, err
+	}
+	defer tx.Rollback()
+	var exists bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM users WHERE mpesa_number = $1 AND id <> $2)`,
+		number, userID).Scan(&exists); err != nil {
+		return models.User{}, err
+	}
+	if exists {
+		return models.User{}, ErrDuplicatePhone
+	}
+	user, err := scanUser(tx.QueryRowContext(ctx,
+		`UPDATE users SET mpesa_number = $1 WHERE id = $2 RETURNING `+userColumns,
+		number, userID))
+	if err != nil {
+		return models.User{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return models.User{}, err
+	}
+	return user, nil
+}
+
+func (p *Postgres) UpdateBankAccount(ctx context.Context, userID int64, accountNumber, bankName string) (models.User, error) {
+	user, err := scanUser(p.db.QueryRowContext(ctx, `
+UPDATE users
+SET bank_account_number = $1, bank_name = $2, bank_verification_status = 'PENDING'
+WHERE id = $3
+RETURNING `+userColumns, accountNumber, bankName, userID))
+	return user, err
+}
+
+func (p *Postgres) UpdateProfileName(ctx context.Context, userID int64, fullName *string) (models.User, error) {
+	if fullName == nil {
+		return p.UserByID(ctx, userID)
+	}
+	return scanUser(p.db.QueryRowContext(ctx,
+		`UPDATE users SET full_name = $1 WHERE id = $2 RETURNING `+userColumns,
+		*fullName, userID))
+}
+
+func (p *Postgres) SetAppPIN(ctx context.Context, userID int64, passwordHash string) error {
+	result, err := p.db.ExecContext(ctx, `
+UPDATE users
+SET app_pin_hash = $1, app_pin_updated_at = CURRENT_TIMESTAMP, app_last_unlock_at = CURRENT_TIMESTAMP
+WHERE id = $2`, passwordHash, userID)
+	if err != nil {
+		return err
+	}
+	return requireUpdatedRow(result)
+}
+
+func (p *Postgres) AppPINHash(ctx context.Context, userID int64) (string, error) {
+	var hash sql.NullString
+	err := p.db.QueryRowContext(ctx,
+		`SELECT app_pin_hash FROM users WHERE id = $1`, userID).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if !hash.Valid {
+		return "", nil
+	}
+	return hash.String, nil
+}
+
+func (p *Postgres) RecordAppPINUnlock(ctx context.Context, userID int64) error {
+	result, err := p.db.ExecContext(ctx,
+		`UPDATE users SET app_last_unlock_at = CURRENT_TIMESTAMP WHERE id = $1`, userID)
+	if err != nil {
+		return err
+	}
+	return requireUpdatedRow(result)
+}
+
+func requireUpdatedRow(result sql.Result) error {
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) SearchUsers(ctx context.Context, email, phone string) ([]models.User, error) {
+	var query string
+	var value string
+	switch {
+	case email != "":
+		query, value = `SELECT `+userColumns+` FROM users WHERE email = $1`, email
+	case phone != "":
+		query, value = `SELECT `+userColumns+` FROM users WHERE mpesa_number = $1`, phone
+	default:
+		return []models.User{}, nil
+	}
+	user, err := scanUser(p.db.QueryRowContext(ctx, query, value))
+	if errors.Is(err, ErrNotFound) {
+		return []models.User{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []models.User{user}, nil
+}
+
+const userColumns = `id, COALESCE(full_name, ''), email, password,
+    COALESCE(email_verified, FALSE), COALESCE(role, 'USER'), COALESCE(account_number, ''),
+    COALESCE(mpesa_number, ''), COALESCE(bank_account_number, ''), COALESCE(bank_name, ''),
+    COALESCE(bank_verification_status, 'NONE'), COALESCE(crypto_address, ''),
+    COALESCE(kyc_status, 'NONE'), COALESCE(kyc_provider, ''), COALESCE(kyc_reference, ''),
+    kyc_verified_at, COALESCE(otp_enabled, FALSE), COALESCE(failed_login_attempts, 0),
+    lockout_until, COALESCE(account_status, 'ACTIVE'), created_at`
+
+func scanUser(row *sql.Row) (models.User, error) {
+	var user models.User
+	var kycVerifiedAt, lockoutUntil sql.NullTime
+	err := row.Scan(
+		&user.ID, &user.FullName, &user.Email, &user.Password, &user.EmailVerified,
+		&user.Role, &user.AccountNumber, &user.MpesaNumber, &user.BankAccountNumber,
+		&user.BankName, &user.BankVerificationStatus, &user.CryptoAddress, &user.KycStatus,
+		&user.KycProvider, &user.KycReference, &kycVerifiedAt, &user.OTPEnabled,
+		&user.FailedLoginAttempts, &lockoutUntil, &user.AccountStatus, &user.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.User{}, ErrNotFound
+	}
+	if kycVerifiedAt.Valid {
+		user.KycVerifiedAt = &kycVerifiedAt.Time
+	}
+	if lockoutUntil.Valid {
+		user.LockoutUntil = &lockoutUntil.Time
+	}
+	return user, err
+}
+
+func (p *Postgres) RecordLoginFailure(ctx context.Context, userID int64) error {
+	_, err := p.db.ExecContext(ctx, `
+UPDATE users
+SET failed_login_attempts = failed_login_attempts + 1,
+    lockout_until = CASE WHEN failed_login_attempts + 1 >= 5
+                         THEN CURRENT_TIMESTAMP + INTERVAL '30 minutes'
+                         ELSE lockout_until END
+WHERE id = $1`, userID)
+	return err
+}
+
+func (p *Postgres) ResetLoginFailures(ctx context.Context, userID int64) error {
+	_, err := p.db.ExecContext(ctx,
+		`UPDATE users SET failed_login_attempts = 0, lockout_until = NULL WHERE id = $1`, userID)
+	return err
+}
+
+func (p *Postgres) TransactionByID(ctx context.Context, id int64) (models.Transaction, error) {
+	transaction, err := scanTransaction(p.db.QueryRowContext(ctx,
+		`SELECT `+transactionColumns+` FROM transactions WHERE id = $1`, id))
+	return transaction, err
+}
+
+func (p *Postgres) TransactionByExternalID(ctx context.Context, externalID string) (models.Transaction, error) {
+	return scanTransaction(p.db.QueryRowContext(ctx,
+		`SELECT `+transactionColumns+` FROM transactions WHERE external_id = $1`, externalID))
+}
+
+func (p *Postgres) CreatePendingMpesaDeposit(ctx context.Context, userID int64, amount decimal.Decimal, externalID string) (models.Transaction, error) {
+	if amount.Sign() <= 0 {
+		return models.Transaction{}, errors.New("amount must be greater than zero")
+	}
+	if strings.TrimSpace(externalID) == "" {
+		return models.Transaction{}, errors.New("M-Pesa checkout request ID is required")
+	}
+	code, err := newTransactionCode("MP2NP")
+	if err != nil {
+		return models.Transaction{}, err
+	}
+	var exists bool
+	if err := p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)`, userID).Scan(&exists); err != nil {
+		return models.Transaction{}, err
+	}
+	if !exists {
+		return models.Transaction{}, ErrNotFound
+	}
+	return scanTransaction(p.db.QueryRowContext(ctx, `
+INSERT INTO transactions (user_id, type, provider, amount, currency, status, external_id, transaction_code)
+VALUES ($1, 'DEPOSIT', 'MPESA', $2, 'KSH', 'PENDING', $3, $4)
+RETURNING `+transactionColumns, userID, amount.String(), externalID, code))
+}
+
+func (p *Postgres) SettleMpesaCallback(
+	ctx context.Context,
+	externalID, resultCode, receiptNumber, phoneNumber string,
+	callbackAmount *decimal.Decimal,
+	details map[string]any,
+) (bool, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	transaction, err := scanTransaction(tx.QueryRowContext(ctx,
+		`SELECT `+transactionColumns+` FROM transactions WHERE external_id = $1 FOR UPDATE`, externalID))
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if strings.EqualFold(transaction.Status, "COMPLETED") || strings.EqualFold(transaction.Status, "FAILED") {
+		return false, nil
+	}
+
+	metadata := make(map[string]any)
+	if transaction.Metadata != "" {
+		_ = json.Unmarshal([]byte(transaction.Metadata), &metadata)
+	}
+	if metadata == nil {
+		metadata = make(map[string]any)
+	}
+	metadata["lastMpesaCallback"] = details
+	metadata["mpesaReceiptNumber"] = nullableString(receiptNumber)
+	metadata["mpesaPhoneNumber"] = nullableString(phoneNumber)
+
+	status := "FAILED"
+	if resultCode == "0" {
+		status = "COMPLETED"
+		amountToCredit := transaction.Amount
+		if callbackAmount != nil {
+			amountToCredit = *callbackAmount
+			if !callbackAmount.Equal(transaction.Amount) {
+				metadata["reviewRequired"] = true
+				metadata["amountMismatch"] = true
+				metadata["requestedAmount"] = transaction.Amount
+				metadata["callbackAmount"] = *callbackAmount
+			}
+		}
+
+		var walletID int64
+		err = tx.QueryRowContext(ctx,
+			`SELECT id FROM wallets WHERE user_id = $1 ORDER BY id LIMIT 1 FOR UPDATE`,
+			transaction.UserID).Scan(&walletID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrNotFound
+		}
+		if err != nil {
+			return false, err
+		}
+		balance, err := balanceForUpdate(ctx, tx, walletID, transaction.Currency)
+		if err != nil {
+			return false, err
+		}
+		if err := setBalance(ctx, tx, walletID, transaction.Currency, balance.Add(amountToCredit)); err != nil {
+			return false, err
+		}
+		if phoneNumber != "" {
+			if _, err := tx.ExecContext(ctx, `
+UPDATE users SET mpesa_number = $2
+WHERE id = $1 AND (mpesa_number IS NULL OR mpesa_number = '')`, transaction.UserID, phoneNumber); err != nil {
+				return false, err
+			}
+		}
+	}
+
+	encodedMetadata, err := json.Marshal(metadata)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE transactions SET status = $2, metadata = $3, updated_at = CURRENT_TIMESTAMP
+WHERE id = $1`, transaction.ID, status, string(encodedMetadata)); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
+func newTransactionCode(prefix string) (string, error) {
+	random := make([]byte, 4)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	return prefix + "-" + strings.ToUpper(hex.EncodeToString(random)), nil
+}
+
+func (p *Postgres) CreatePendingBankDeposit(ctx context.Context, input BankDepositIntent) (models.Transaction, error) {
+	if input.Amount.Sign() <= 0 {
+		return models.Transaction{}, errors.New("amount must be greater than zero")
+	}
+	bankCode := strings.ToUpper(strings.TrimSpace(input.BankCode))
+	if bankCode == "" {
+		return models.Transaction{}, errors.New("bank code is required for bank deposits")
+	}
+	accountNumber := sanitizeBankAccountNumber(input.AccountNumber)
+	if accountNumber == "" {
+		return models.Transaction{}, errors.New("bank account number is required for bank deposits")
+	}
+	country := strings.ToUpper(strings.TrimSpace(input.Country))
+	if country == "" {
+		country = "KE"
+	}
+	currency := normalizeBankCurrency(input.Currency)
+	reference := strings.ToUpper(strings.TrimSpace(input.RequestedReference))
+	if reference == "" {
+		reference = fmt.Sprintf("BNK_DEP_%d_%d", input.UserID, time.Now().UnixMilli())
+	}
+
+	var exists bool
+	if err := p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)`, input.UserID).Scan(&exists); err != nil {
+		return models.Transaction{}, err
+	}
+	if !exists {
+		return models.Transaction{}, ErrNotFound
+	}
+	code, err := newTransactionCode("BK2NP")
+	if err != nil {
+		return models.Transaction{}, err
+	}
+	metadata, err := json.Marshal(map[string]string{
+		"sourceBankCode":      bankCode,
+		"sourceBankName":      strings.TrimSpace(input.BankName),
+		"sourceAccountNumber": accountNumber,
+		"sourceAccountName":   strings.TrimSpace(input.AccountName),
+		"country":             country,
+		"flow":                "BANK_TO_WALLET",
+		"collectionReference": reference,
+	})
+	if err != nil {
+		return models.Transaction{}, err
+	}
+	return scanTransaction(p.db.QueryRowContext(ctx, `
+INSERT INTO transactions (user_id, type, provider, amount, currency, status, external_id, transaction_code, metadata)
+VALUES ($1, 'DEPOSIT', 'BANK', $2, $3, 'PENDING', $4, $5, $6)
+RETURNING `+transactionColumns,
+		input.UserID, input.Amount.String(), currency, reference, code, string(metadata)))
+}
+
+func sanitizeBankAccountNumber(accountNumber string) string {
+	var sanitized strings.Builder
+	for _, char := range accountNumber {
+		if char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' {
+			sanitized.WriteRune(char)
+		}
+	}
+	return sanitized.String()
+}
+
+func normalizeBankCurrency(currency string) string {
+	if strings.TrimSpace(currency) == "" {
+		return "KSH"
+	}
+	normalized := strings.ToUpper(strings.TrimSpace(currency))
+	if normalized == "KES" {
+		return "KSH"
+	}
+	return normalized
+}
+
+func checkOutgoingAccountStatus(status string) error {
+	if !strings.EqualFold(status, "ACTIVE") {
+		return ErrInactiveAccount
+	}
+	return nil
+}
+
+func (p *Postgres) ReserveMpesaWithdrawal(ctx context.Context, userID int64, amount decimal.Decimal, phone string) (MpesaWithdrawalReservation, error) {
+	if amount.LessThan(decimal.NewFromInt(100)) {
+		return MpesaWithdrawalReservation{}, errors.New("minimum M-Pesa withdrawal is 100 KSH")
+	}
+	if amount.Sign() <= 0 {
+		return MpesaWithdrawalReservation{}, errors.New("amount must be greater than zero")
+	}
+	fee, baseFee, exciseDuty, vat := mpesaWithdrawalFeeBreakdown(amount, p.feeRates)
+	totalDebit := amount.Add(fee)
+	code, err := newTransactionCode("NP2MP")
+	if err != nil {
+		return MpesaWithdrawalReservation{}, err
+	}
+	externalID := fmt.Sprintf("WDR_%d_%d_%s", time.Now().UnixMilli(), userID, strings.TrimPrefix(code, "NP2MP-"))
+
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return MpesaWithdrawalReservation{}, err
+	}
+	defer tx.Rollback()
+
+	var accountStatus string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT account_status FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&accountStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return MpesaWithdrawalReservation{}, ErrNotFound
+		}
+		return MpesaWithdrawalReservation{}, err
+	}
+	if err := checkOutgoingAccountStatus(accountStatus); err != nil {
+		return MpesaWithdrawalReservation{}, err
+	}
+
+	var walletID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT id FROM wallets WHERE user_id = $1 ORDER BY id LIMIT 1 FOR UPDATE`, userID).Scan(&walletID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return MpesaWithdrawalReservation{}, ErrNotFound
+		}
+		return MpesaWithdrawalReservation{}, err
+	}
+	balance, err := balanceForUpdate(ctx, tx, walletID, "KSH")
+	if err != nil {
+		return MpesaWithdrawalReservation{}, err
+	}
+	if balance.LessThan(totalDebit) {
+		return MpesaWithdrawalReservation{}, ErrInsufficientFunds
+	}
+	if err := setBalance(ctx, tx, walletID, "KSH", balance.Sub(totalDebit)); err != nil {
+		return MpesaWithdrawalReservation{}, err
+	}
+	metadata, err := json.Marshal(map[string]any{
+		"destination":     phone,
+		"fee":             json.Number(fee.String()),
+		"baseFee":         json.Number(baseFee.String()),
+		"exciseDuty":      json.Number(exciseDuty.String()),
+		"vat":             json.Number(vat.String()),
+		"feePolicy":       "nylepay_to_mpesa_band",
+		"feeTaxable":      true,
+		"requestedAmount": json.Number(amount.String()),
+		"totalDeduction":  json.Number(totalDebit.String()),
+	})
+	if err != nil {
+		return MpesaWithdrawalReservation{}, err
+	}
+	transaction, err := scanTransaction(tx.QueryRowContext(ctx, `
+INSERT INTO transactions (user_id, type, provider, amount, currency, status, external_id, transaction_code, metadata)
+VALUES ($1, 'WITHDRAW', 'MPESA', $2, 'KSH', 'PROCESSING', $3, $4, $5)
+RETURNING `+transactionColumns,
+		userID, amount.String(), externalID, code, string(metadata)))
+	if err != nil {
+		return MpesaWithdrawalReservation{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return MpesaWithdrawalReservation{}, err
+	}
+	return MpesaWithdrawalReservation{Transaction: transaction, Fee: fee}, nil
+}
+
+func mpesaWithdrawalFeeBreakdown(amount decimal.Decimal, rates FeeRates) (decimal.Decimal, decimal.Decimal, decimal.Decimal, decimal.Decimal) {
+	rounded := amount.Round(2)
+	bands := []struct {
+		upper decimal.Decimal
+		fee   decimal.Decimal
+	}{
+		{decimal.NewFromInt(100), decimal.Zero},
+		{decimal.NewFromInt(500), decimal.NewFromInt(5)},
+		{decimal.NewFromInt(1000), decimal.NewFromInt(8)},
+		{decimal.NewFromInt(2500), decimal.NewFromInt(12)},
+		{decimal.NewFromInt(5000), decimal.NewFromInt(16)},
+		{decimal.NewFromInt(10000), decimal.NewFromInt(22)},
+		{decimal.NewFromInt(20000), decimal.NewFromInt(28)},
+		{decimal.NewFromInt(35000), decimal.NewFromInt(35)},
+		{decimal.NewFromInt(50000), decimal.NewFromInt(45)},
+		{decimal.NewFromInt(150000), decimal.NewFromInt(55)},
+	}
+	baseFee := decimal.NewFromInt(70)
+	for _, band := range bands {
+		if rounded.LessThanOrEqual(band.upper) {
+			baseFee = band.fee
+			break
+		}
+	}
+	exciseDuty := baseFee.Mul(rates.ExciseRate).Div(decimal.NewFromInt(100)).Round(2)
+	vat := baseFee.Mul(rates.VATRate).Div(decimal.NewFromInt(100)).Round(2)
+	fee := baseFee.Add(exciseDuty).Add(vat).Round(2)
+	return fee, baseFee, exciseDuty, vat
+}
+
+func (p *Postgres) UpdateMpesaWithdrawalProviderResponse(ctx context.Context, transactionID int64, response map[string]any) (models.Transaction, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return models.Transaction{}, err
+	}
+	defer tx.Rollback()
+	transaction, err := scanTransaction(tx.QueryRowContext(ctx,
+		`SELECT `+transactionColumns+` FROM transactions WHERE id = $1 FOR UPDATE`, transactionID))
+	if err != nil {
+		return models.Transaction{}, err
+	}
+	if !isMpesaWithdrawal(transaction) {
+		return models.Transaction{}, errors.New("M-Pesa withdrawal transaction not found")
+	}
+	if isFinalTransactionStatus(transaction.Status) {
+		if err := tx.Commit(); err != nil {
+			return models.Transaction{}, err
+		}
+		return transaction, nil
+	}
+	metadata := readTransactionMetadata(transaction.Metadata)
+	conversationID := metadataString(response["ConversationID"])
+	originatorID := metadataString(response["OriginatorConversationID"])
+	metadata["conversationId"] = nullableString(conversationID)
+	metadata["originatorConversationId"] = nullableString(originatorID)
+	metadata["providerResponse"] = response
+	encodedMetadata, err := json.Marshal(metadata)
+	if err != nil {
+		return models.Transaction{}, err
+	}
+
+	externalID := transaction.ExternalID
+	providerReference := conversationID
+	if providerReference == "" {
+		providerReference = originatorID
+	}
+	if providerReference != "" {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `
+SELECT EXISTS(SELECT 1 FROM transactions WHERE external_id = $1 AND id <> $2)`,
+			providerReference, transaction.ID).Scan(&exists); err != nil {
+			return models.Transaction{}, err
+		}
+		if !exists {
+			externalID = providerReference
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE transactions SET external_id = $2, metadata = $3, updated_at = CURRENT_TIMESTAMP
+WHERE id = $1`, transaction.ID, externalID, string(encodedMetadata)); err != nil {
+		return models.Transaction{}, err
+	}
+	updated, err := scanTransaction(tx.QueryRowContext(ctx,
+		`SELECT `+transactionColumns+` FROM transactions WHERE id = $1`, transaction.ID))
+	if err != nil {
+		return models.Transaction{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return models.Transaction{}, err
+	}
+	return updated, nil
+}
+
+func (p *Postgres) FailMpesaWithdrawalInitiation(ctx context.Context, transactionID int64, failureDetails map[string]any) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	transaction, err := scanTransaction(tx.QueryRowContext(ctx,
+		`SELECT `+transactionColumns+` FROM transactions WHERE id = $1 FOR UPDATE`, transactionID))
+	if err != nil {
+		return err
+	}
+	if !isMpesaWithdrawal(transaction) {
+		return errors.New("M-Pesa withdrawal transaction not found")
+	}
+	if isFinalTransactionStatus(transaction.Status) {
+		return tx.Commit()
+	}
+	metadata := readTransactionMetadata(transaction.Metadata)
+	metadata["providerInitiationFailure"] = failureDetails
+	if err := p.refundMpesaWithdrawal(ctx, tx, transaction, metadata); err != nil {
+		return err
+	}
+	encodedMetadata, err := json.Marshal(metadata)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE transactions SET status = 'FAILED', metadata = $2, updated_at = CURRENT_TIMESTAMP
+WHERE id = $1`, transaction.ID, string(encodedMetadata)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (p *Postgres) ProcessMpesaWithdrawalCallback(ctx context.Context, reference string, timeout bool, resultCode string, details map[string]any) (bool, error) {
+	candidate, err := p.findMpesaWithdrawalByReference(ctx, reference)
+	if err != nil {
+		return false, err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	transaction, err := scanTransaction(tx.QueryRowContext(ctx,
+		`SELECT `+transactionColumns+` FROM transactions WHERE id = $1 FOR UPDATE`, candidate.ID))
+	if err != nil {
+		return false, err
+	}
+	if !isMpesaWithdrawal(transaction) || !matchesMpesaWithdrawalReference(transaction, reference) {
+		return false, ErrNotFound
+	}
+	if isFinalTransactionStatus(transaction.Status) {
+		return false, nil
+	}
+	metadata := readTransactionMetadata(transaction.Metadata)
+	status := "FAILED"
+	if timeout {
+		metadata["lastMpesaTimeout"] = details
+	} else {
+		metadata["lastMpesaDisbursementResult"] = details
+	}
+	if !timeout && resultCode == "0" {
+		status = "COMPLETED"
+		if err := p.createMpesaWithdrawalFee(ctx, tx, transaction, metadata); err != nil {
+			return false, err
+		}
+	} else if err := p.refundMpesaWithdrawal(ctx, tx, transaction, metadata); err != nil {
+		return false, err
+	}
+	encodedMetadata, err := json.Marshal(metadata)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE transactions SET status = $2, metadata = $3, updated_at = CURRENT_TIMESTAMP
+WHERE id = $1`, transaction.ID, status, string(encodedMetadata)); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (p *Postgres) findMpesaWithdrawalByReference(ctx context.Context, reference string) (models.Transaction, error) {
+	if strings.TrimSpace(reference) == "" {
+		return models.Transaction{}, ErrNotFound
+	}
+	rows, err := p.db.QueryContext(ctx, `
+SELECT `+transactionColumns+`
+FROM transactions
+WHERE type = 'WITHDRAW' AND provider = 'MPESA'
+  AND status IN ('PROCESSING', 'FAILED', 'COMPLETED')
+  AND (external_id = $1 OR metadata LIKE '%' || $1 || '%')
+ORDER BY timestamp DESC`, reference)
+	if err != nil {
+		return models.Transaction{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		transaction, err := scanTransaction(rows)
+		if err != nil {
+			return models.Transaction{}, err
+		}
+		if matchesMpesaWithdrawalReference(transaction, reference) {
+			return transaction, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return models.Transaction{}, err
+	}
+	return models.Transaction{}, ErrNotFound
+}
+
+func matchesMpesaWithdrawalReference(transaction models.Transaction, reference string) bool {
+	if transaction.ExternalID == reference {
+		return true
+	}
+	metadata := readTransactionMetadata(transaction.Metadata)
+	if metadataString(metadata["conversationId"]) == reference ||
+		metadataString(metadata["originatorConversationId"]) == reference {
+		return true
+	}
+	if providerResponse, ok := metadata["providerResponse"].(map[string]any); ok {
+		return metadataString(providerResponse["ConversationID"]) == reference ||
+			metadataString(providerResponse["OriginatorConversationID"]) == reference
+	}
+	return false
+}
+
+func isMpesaWithdrawal(transaction models.Transaction) bool {
+	return strings.EqualFold(transaction.Type, "WITHDRAW") && strings.EqualFold(transaction.Provider, "MPESA")
+}
+
+func isFinalTransactionStatus(status string) bool {
+	return strings.EqualFold(status, "COMPLETED") || strings.EqualFold(status, "FAILED")
+}
+
+func readTransactionMetadata(raw string) map[string]any {
+	metadata := make(map[string]any)
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&metadata); err != nil || metadata == nil {
+		return make(map[string]any)
+	}
+	return metadata
+}
+
+func metadataString(value any) string {
+	if value == nil {
+		return ""
+	}
+	return strings.TrimSpace(fmt.Sprint(value))
+}
+
+func metadataDecimal(metadata map[string]any, key string) (decimal.Decimal, bool) {
+	value := metadata[key]
+	if value == nil {
+		return decimal.Zero, false
+	}
+	amount, err := decimal.NewFromString(metadataString(value))
+	return amount, err == nil
+}
+
+func (p *Postgres) refundMpesaWithdrawal(ctx context.Context, tx *sql.Tx, transaction models.Transaction, metadata map[string]any) error {
+	if refunded, _ := metadata["refunded"].(bool); refunded {
+		return nil
+	}
+	fee, ok := metadataDecimal(metadata, "fee")
+	if !ok {
+		fee, _, _, _ = mpesaWithdrawalFeeBreakdown(transaction.Amount, p.feeRates)
+	}
+	refundAmount := transaction.Amount.Add(fee)
+	var walletID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT id FROM wallets WHERE user_id = $1 ORDER BY id LIMIT 1 FOR UPDATE`, transaction.UserID).Scan(&walletID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	balance, err := balanceForUpdate(ctx, tx, walletID, transaction.Currency)
+	if err != nil {
+		return err
+	}
+	if err := setBalance(ctx, tx, walletID, transaction.Currency, balance.Add(refundAmount)); err != nil {
+		return err
+	}
+	metadata["refunded"] = true
+	metadata["refundAmount"] = json.Number(refundAmount.String())
+	return nil
+}
+
+func (p *Postgres) createMpesaWithdrawalFee(ctx context.Context, tx *sql.Tx, transaction models.Transaction, metadata map[string]any) error {
+	fee, ok := metadataDecimal(metadata, "fee")
+	if !ok || fee.Sign() <= 0 {
+		return nil
+	}
+	externalID := "FEE_" + transaction.ExternalID
+	var exists bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM transactions WHERE external_id = $1)`, externalID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO transactions (user_id, type, provider, amount, currency, status, external_id)
+VALUES ($1, 'FEE', 'MPESA', $2, $3, 'COMPLETED', $4)`,
+		transaction.UserID, fee.Neg().String(), transaction.Currency, externalID)
+	return err
+}
+
+type TransactionStats struct {
+	TotalTransactions      int64           `json:"totalTransactions"`
+	SuccessfulTransactions int64           `json:"successfulTransactions"`
+	FailedTransactions     int64           `json:"failedTransactions"`
+	PendingTransactions    int64           `json:"pendingTransactions"`
+	TotalDeposits          decimal.Decimal `json:"totalDeposits"`
+	TotalWithdrawals       decimal.Decimal `json:"totalWithdrawals"`
+	TotalTransfersIn       decimal.Decimal `json:"totalTransfersIn"`
+	TotalTransfersOut      decimal.Decimal `json:"totalTransfersOut"`
+	TotalFees              decimal.Decimal `json:"totalFees"`
+	NetFlow                decimal.Decimal `json:"netFlow"`
+	FirstTransaction       *time.Time      `json:"firstTransaction"`
+	LastTransaction        *time.Time      `json:"lastTransaction"`
+}
+
+func (p *Postgres) UserTransactions(ctx context.Context, userID int64, page, size int) ([]models.Transaction, TransactionStats, error) {
+	offset := page * size
+	rows, err := p.db.QueryContext(ctx, `
+SELECT `+transactionColumns+`
+FROM transactions WHERE user_id = $1
+ORDER BY timestamp DESC
+LIMIT $2 OFFSET $3`, userID, size, offset)
+	if err != nil {
+		return nil, TransactionStats{}, err
+	}
+	transactions := make([]models.Transaction, 0)
+	for rows.Next() {
+		transaction, scanErr := scanTransaction(rows)
+		if scanErr != nil {
+			rows.Close()
+			return nil, TransactionStats{}, scanErr
+		}
+		transactions = append(transactions, transaction)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, TransactionStats{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, TransactionStats{}, err
+	}
+
+	var stats TransactionStats
+	var first, last sql.NullTime
+	err = p.db.QueryRowContext(ctx, `
+SELECT
+    COUNT(*),
+    COUNT(*) FILTER (WHERE status = 'COMPLETED'),
+    COUNT(*) FILTER (WHERE status = 'FAILED'),
+    COUNT(*) FILTER (WHERE status = 'PENDING'),
+    COALESCE(SUM(amount) FILTER (WHERE status = 'COMPLETED' AND type = 'DEPOSIT'), 0),
+    COALESCE(SUM(amount) FILTER (WHERE status = 'COMPLETED' AND type = 'WITHDRAW'), 0),
+    COALESCE(SUM(amount) FILTER (WHERE status = 'COMPLETED' AND type = 'TRANSFER_IN'), 0),
+    COALESCE(SUM(ABS(amount)) FILTER (WHERE status = 'COMPLETED' AND type = 'TRANSFER_OUT'), 0),
+    COALESCE(SUM(ABS(amount)) FILTER (WHERE status = 'COMPLETED' AND type = 'FEE'), 0),
+    MIN(timestamp), MAX(timestamp)
+FROM transactions WHERE user_id = $1`, userID).Scan(
+		&stats.TotalTransactions, &stats.SuccessfulTransactions, &stats.FailedTransactions,
+		&stats.PendingTransactions, &stats.TotalDeposits, &stats.TotalWithdrawals,
+		&stats.TotalTransfersIn, &stats.TotalTransfersOut, &stats.TotalFees, &first, &last)
+	if err != nil {
+		return nil, TransactionStats{}, err
+	}
+	if first.Valid {
+		stats.FirstTransaction = &first.Time
+	}
+	if last.Valid {
+		stats.LastTransaction = &last.Time
+	}
+	stats.NetFlow = stats.TotalDeposits.Sub(stats.TotalWithdrawals).Sub(stats.TotalTransfersOut).Sub(stats.TotalFees)
+	return transactions, stats, nil
+}
+
+const transactionColumns = `id, user_id, COALESCE(type, ''), COALESCE(provider, ''),
+    amount, COALESCE(currency, ''), COALESCE(status, ''), timestamp, updated_at,
+    COALESCE(external_id, ''), COALESCE(metadata, ''), COALESCE(transaction_code, ''),
+    COALESCE(source_rail, ''), COALESCE(destination_rail, ''), COALESCE(route_group, '')`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTransaction(row rowScanner) (models.Transaction, error) {
+	var transaction models.Transaction
+	var updatedAt sql.NullTime
+	err := row.Scan(
+		&transaction.ID, &transaction.UserID, &transaction.Type, &transaction.Provider,
+		&transaction.Amount, &transaction.Currency, &transaction.Status, &transaction.Timestamp,
+		&updatedAt, &transaction.ExternalID, &transaction.Metadata, &transaction.TransactionCode,
+		&transaction.SourceRail, &transaction.DestinationRail, &transaction.RouteGroup)
+	if errors.Is(err, sql.ErrNoRows) {
+		return models.Transaction{}, ErrNotFound
+	}
+	if updatedAt.Valid {
+		transaction.UpdatedAt = &updatedAt.Time
+	}
+	return transaction, err
+}
+
+func (p *Postgres) Balances(ctx context.Context, userID int64) (map[string]decimal.Decimal, error) {
+	rows, err := p.db.QueryContext(ctx, `
+SELECT wb.currency_code, wb.amount
+FROM wallet_balances wb JOIN wallets w ON w.id = wb.wallet_id
+WHERE w.user_id = $1 ORDER BY wb.currency_code`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	balances := make(map[string]decimal.Decimal)
+	for rows.Next() {
+		var currency string
+		var amount decimal.Decimal
+		if err := rows.Scan(&currency, &amount); err != nil {
+			return nil, err
+		}
+		balances[currency] = amount
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(balances) == 0 {
+		var exists bool
+		if err := p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM wallets WHERE user_id = $1)`, userID).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, ErrNotFound
+		}
+	}
+	return balances, nil
+}
+
+func (p *Postgres) Transfer(ctx context.Context, fromID, toID int64, currency string, amount decimal.Decimal) (decimal.Decimal, decimal.Decimal, error) {
+	if fromID == toID {
+		return decimal.Zero, decimal.Zero, errors.New("cannot transfer to the same user")
+	}
+	if amount.Sign() <= 0 {
+		return decimal.Zero, decimal.Zero, errors.New("amount must be greater than zero")
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	defer tx.Rollback()
+
+	ids := []int64{fromID, toID}
+	if ids[0] > ids[1] {
+		ids[0], ids[1] = ids[1], ids[0]
+	}
+	wallets := make(map[int64]int64, 2)
+	for _, userID := range ids {
+		var walletID int64
+		err = tx.QueryRowContext(ctx, `SELECT id FROM wallets WHERE user_id = $1 ORDER BY id LIMIT 1 FOR UPDATE`, userID).Scan(&walletID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return decimal.Zero, decimal.Zero, ErrNotFound
+		}
+		if err != nil {
+			return decimal.Zero, decimal.Zero, err
+		}
+		wallets[userID] = walletID
+	}
+	var status string
+	if err = tx.QueryRowContext(ctx, `SELECT account_status FROM users WHERE id = $1`, fromID).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return decimal.Zero, decimal.Zero, ErrNotFound
+		}
+		return decimal.Zero, decimal.Zero, err
+	}
+	if err := checkOutgoingAccountStatus(status); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+
+	fromBalance, err := balanceForUpdate(ctx, tx, wallets[fromID], currency)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	if fromBalance.LessThan(amount) {
+		return decimal.Zero, decimal.Zero, ErrInsufficientFunds
+	}
+	toBalance, err := balanceForUpdate(ctx, tx, wallets[toID], currency)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	fromBalance = fromBalance.Sub(amount)
+	toBalance = toBalance.Add(amount)
+	if err = setBalance(ctx, tx, wallets[fromID], currency, fromBalance); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	if err = setBalance(ctx, tx, wallets[toID], currency, toBalance); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	if err = tx.Commit(); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	return fromBalance, toBalance, nil
+}
+
+func (p *Postgres) Convert(ctx context.Context, userID int64, fromCurrency, toCurrency string, amount, rate decimal.Decimal) (decimal.Decimal, decimal.Decimal, error) {
+	if amount.Sign() <= 0 {
+		return decimal.Zero, decimal.Zero, errors.New("amount must be greater than zero")
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	defer tx.Rollback()
+	var walletID int64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM wallets WHERE user_id = $1 ORDER BY id LIMIT 1 FOR UPDATE`, userID).Scan(&walletID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return decimal.Zero, decimal.Zero, ErrNotFound
+	}
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	var status string
+	if err = tx.QueryRowContext(ctx, `SELECT account_status FROM users WHERE id = $1`, userID).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return decimal.Zero, decimal.Zero, ErrNotFound
+		}
+		return decimal.Zero, decimal.Zero, err
+	}
+	if err := checkOutgoingAccountStatus(status); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	converted := amount.Mul(rate)
+	converted = converted.Sub(converted.Mul(decimal.NewFromFloat(0.01)))
+	if fromCurrency == toCurrency {
+		balance, err := balanceForUpdate(ctx, tx, walletID, fromCurrency)
+		if err != nil {
+			return decimal.Zero, decimal.Zero, err
+		}
+		if balance.LessThan(amount) {
+			return decimal.Zero, decimal.Zero, ErrInsufficientFunds
+		}
+		balance = balance.Sub(amount).Add(converted)
+		if err = setBalance(ctx, tx, walletID, fromCurrency, balance); err != nil {
+			return decimal.Zero, decimal.Zero, err
+		}
+		if err = tx.Commit(); err != nil {
+			return decimal.Zero, decimal.Zero, err
+		}
+		return converted, rate, nil
+	}
+	fromBalance, err := balanceForUpdate(ctx, tx, walletID, fromCurrency)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	if fromBalance.LessThan(amount) {
+		return decimal.Zero, decimal.Zero, ErrInsufficientFunds
+	}
+	toBalance, err := balanceForUpdate(ctx, tx, walletID, toCurrency)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	fromBalance = fromBalance.Sub(amount)
+	toBalance = toBalance.Add(converted)
+	if err = setBalance(ctx, tx, walletID, fromCurrency, fromBalance); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	if err = setBalance(ctx, tx, walletID, toCurrency, toBalance); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	if err = tx.Commit(); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	return converted, rate, nil
+}
+
+func balanceForUpdate(ctx context.Context, tx *sql.Tx, walletID int64, currency string) (decimal.Decimal, error) {
+	var amount decimal.Decimal
+	err := tx.QueryRowContext(ctx, `
+SELECT amount FROM wallet_balances WHERE wallet_id = $1 AND currency_code = $2 FOR UPDATE`,
+		walletID, currency).Scan(&amount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return decimal.Zero, nil
+	}
+	return amount, err
+}
+
+func setBalance(ctx context.Context, tx *sql.Tx, walletID int64, currency string, amount decimal.Decimal) error {
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO wallet_balances (wallet_id, currency_code, amount) VALUES ($1, $2, $3)
+ON CONFLICT (wallet_id, currency_code) DO UPDATE SET amount = EXCLUDED.amount`,
+		walletID, currency, amount.String())
+	if err != nil {
+		return fmt.Errorf("save %s balance: %w", currency, err)
+	}
+	return nil
+}

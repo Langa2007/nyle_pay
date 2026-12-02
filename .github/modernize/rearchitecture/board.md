@@ -6,16 +6,16 @@
 
 ## Tasks
 
-### Phase: Foundation
+### Phase: Foundation 📌 00798cd
 - ✅ t1 [teamlead] Establish Go-port constitution and invariants (19:57:04Z→20:01:03Z, 3m 59s)
 
 ### Phase: Discovery
-- ⏳ t2 [architect] Analyze Java backend architecture and Go target boundaries [deps: t1]
-- ⏳ t3 [pm] Inventory Java backend endpoints, behaviors, and parity requirements [deps: t1]
+- 🔄 t2 [architect] Revalidate Go-port architecture for code-only implementation under user-approved behavior rules (dispatched 20:30:20Z) [deps: t1, t3]
+- ✅ t3 [pm] Inventory Java backend endpoints, behaviors, and parity requirements (20:02:41Z→20:05:16Z, 2m 35s) [deps: t1]
 
 ### Phase: Design
 - ⏳ t4 [architect] Design Go backend architecture and API contracts [deps: t2, t3]
-- ⏳ t5 [dba] Model persistence, transactions, and migration semantics [deps: t2, t3]
+- ⏳ t5 [dba] Model persistence and transaction semantics without DDL or cutover [deps: t2, t3]
 - ⏳ t6 [teamlead] Define Go-port runtime and regression test strategy [deps: t2]
 
 ### Phase: Plan
@@ -23,3 +23,7 @@
 - ⏳ t8 [teamlead] Validate plan coverage and traceability [deps: t7]
 
 ⏳ [Execute + Validate phases — pending deep planning completion]
+
+**User decision (2026-12-01T20:28:59Z)**: Proceed with Go application code only. Use observable Java behavior as the source of truth; fail closed where external/provider behavior is uncertain. Do not modify schema/DDL or perform production cutover. Do not claim parity until verified.
+
+**Superseded assessment findings**: Prior risk artifacts `t2.1-architect.md`, `t2.2-dba.md`, `t2.1.1-architect.md`, and `t2.2.1-dba.md` remain available for context. Their unresolved production-schema/cutover and source-conflict findings are accepted as scope limitations under the user decision above; they are not clean validation passes. Live PostgreSQL compatibility remains unverified and is a deployment blocker.

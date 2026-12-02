@@ -29,8 +29,8 @@ type Config struct {
 
 	// Security
 	JWTSecret            string
-	JWTExpiration        int64 // ms, default 86400000 (24h)
-	JWTRefreshExpiration int64 // ms, default 604800000 (7d)
+	JWTExpiration        int64  // ms, default 86400000 (24h)
+	JWTRefreshExpiration int64  // ms, default 604800000 (7d)
 	EncryptionSecretKey  string // AES-256-GCM key for CEX keys / merchant secret keys
 
 	// Routing engine
@@ -39,6 +39,12 @@ type Config struct {
 
 	// M-Pesa Daraja
 	Mpesa MpesaConfig
+
+	// Bank collection instructions
+	BankCollection BankCollectionConfig
+
+	// Transaction fees
+	Fees FeeConfig
 
 	// Redis (rate limiting, idempotency cache)
 	Redis RedisConfig
@@ -52,14 +58,29 @@ type MpesaConfig struct {
 	InitiatorName      string
 	SecurityCredential string
 	Passkey            string
+	STKTransactionType string
 	CallbackURL        string
 	ResultURL          string
 	TimeoutURL         string
+	WebhookSecret      string
 	ConfirmationURL    string
 }
 
 type RedisConfig struct {
 	URL string // e.g. redis://default:pass@host:6379
+}
+
+type BankCollectionConfig struct {
+	BankName      string
+	BankCode      string
+	AccountName   string
+	AccountNumber string
+	SwiftCode     string
+}
+
+type FeeConfig struct {
+	ExciseRate string
+	VATRate    string
 }
 
 // Load reads configuration from the environment.
@@ -97,10 +118,25 @@ func Load() *Config {
 			InitiatorName:      getEnv("MPESA_INITIATOR_NAME", "nylepay"),
 			SecurityCredential: getEnv("MPESA_SECURITY_CREDENTIAL", "your-security-credential"),
 			Passkey:            os.Getenv("MPESA_PASSKEY"),
+			STKTransactionType: getEnv("MPESA_STK_TRANSACTION_TYPE", "CustomerPayBillOnline"),
 			CallbackURL:        getEnv("MPESA_CALLBACK_URL", "https://yourdomain.com/api/payments/webhook/mpesa"),
 			ResultURL:          getEnv("MPESA_RESULT_URL", "https://yourdomain.com/api/payments/webhook/mpesa/result"),
 			TimeoutURL:         getEnv("MPESA_TIMEOUT_URL", "https://yourdomain.com/api/payments/webhook/mpesa/timeout"),
+			WebhookSecret:      os.Getenv("MPESA_WEBHOOK_SECRET"),
 			ConfirmationURL:    os.Getenv("MPESA_CONFIRMATION_URL"),
+		},
+
+		BankCollection: BankCollectionConfig{
+			BankName:      getEnv("NYLEPAY_BANK_COLLECTION_BANK_NAME", "NylePay Settlement Bank"),
+			BankCode:      getEnv("NYLEPAY_BANK_COLLECTION_BANK_CODE", "NYP001"),
+			AccountName:   getEnv("NYLEPAY_BANK_COLLECTION_ACCOUNT_NAME", "NylePay Limited"),
+			AccountNumber: getEnv("NYLEPAY_BANK_COLLECTION_ACCOUNT_NUMBER", "1234567890"),
+			SwiftCode:     getEnv("NYLEPAY_BANK_COLLECTION_SWIFT_CODE", "NYPWKENA"),
+		},
+
+		Fees: FeeConfig{
+			ExciseRate: getEnv("NYLEPAY_FEES_EXCISE_RATE", "15.00"),
+			VATRate:    getEnv("NYLEPAY_FEES_VAT_RATE", "0.00"),
 		},
 
 		Redis: RedisConfig{URL: os.Getenv("REDIS_URL")},

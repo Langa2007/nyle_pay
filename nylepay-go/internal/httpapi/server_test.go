@@ -1,0 +1,1054 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nyle/nylepay/internal/auth"
+	"github.com/nyle/nylepay/internal/config"
+	"github.com/nyle/nylepay/internal/models"
+	"github.com/nyle/nylepay/internal/mpesa"
+	"github.com/nyle/nylepay/internal/store"
+	"github.com/shopspring/decimal"
+	"golang.org/x/crypto/bcrypt"
+)
+
+type fakeBackend struct {
+	user                      models.User
+	registration              store.Registration
+	fromBalance               decimal.Decimal
+	toBalance                 decimal.Decimal
+	lastTransfer              decimal.Decimal
+	lastMPesa                 string
+	lastBank                  string
+	lastBankName              string
+	lastFullName              string
+	lastPage                  int
+	lastSize                  int
+	transaction               models.Transaction
+	pinHash                   string
+	pinUnlocks                int
+	settled                   int
+	callbackCode              string
+	callbackAmount            *decimal.Decimal
+	callbackDetails           map[string]any
+	bankDepositInput          store.BankDepositIntent
+	bankDepositCalls          int
+	withdrawalPhone           string
+	withdrawalAmount          decimal.Decimal
+	withdrawalReserveCalls    int
+	withdrawalProviderUpdates int
+	withdrawalFailures        int
+	withdrawalCallbackCalls   int
+	withdrawalCallbackRef     string
+	withdrawalCallbackTimeout bool
+	withdrawalCallbackCode    string
+}
+
+func (f *fakeBackend) CreateUser(_ context.Context, input store.Registration) (models.User, error) {
+	f.registration = input
+	f.user = models.User{ID: 1, FullName: input.FullName, Email: input.Email, Password: input.Password, Role: "USER", AccountStatus: "ACTIVE"}
+	return f.user, nil
+}
+
+func (f *fakeBackend) UserByEmail(_ context.Context, email string) (models.User, error) {
+	if email != f.user.Email {
+		return models.User{}, store.ErrNotFound
+	}
+	return f.user, nil
+}
+
+func (f *fakeBackend) UserByID(_ context.Context, id int64) (models.User, error) {
+	if id != f.user.ID {
+		return models.User{}, store.ErrNotFound
+	}
+	return f.user, nil
+}
+
+func (f *fakeBackend) UpdateMpesaNumber(_ context.Context, _ int64, number string) (models.User, error) {
+	f.lastMPesa = number
+	f.user.MpesaNumber = number
+	return f.user, nil
+}
+
+func (f *fakeBackend) UpdateBankAccount(_ context.Context, _ int64, number, name string) (models.User, error) {
+	f.lastBank, f.lastBankName = number, name
+	f.user.BankAccountNumber, f.user.BankName = number, name
+	f.user.BankVerificationStatus = "PENDING"
+	return f.user, nil
+}
+
+func (f *fakeBackend) UpdateProfileName(_ context.Context, _ int64, fullName *string) (models.User, error) {
+	if fullName != nil {
+		f.lastFullName = *fullName
+		f.user.FullName = *fullName
+	}
+	return f.user, nil
+}
+
+func (f *fakeBackend) SearchUsers(_ context.Context, email, phone string) ([]models.User, error) {
+	if (email != "" && email == f.user.Email) || (phone != "" && phone == f.user.MpesaNumber) {
+		return []models.User{f.user}, nil
+	}
+	return []models.User{}, nil
+}
+
+func (f *fakeBackend) SetAppPIN(_ context.Context, _ int64, hash string) error {
+	f.pinHash = hash
+	return nil
+}
+
+func (f *fakeBackend) AppPINHash(context.Context, int64) (string, error) {
+	return f.pinHash, nil
+}
+
+func (f *fakeBackend) RecordAppPINUnlock(context.Context, int64) error {
+	f.pinUnlocks++
+	return nil
+}
+
+func (f *fakeBackend) RecordLoginFailure(context.Context, int64) error { return nil }
+func (f *fakeBackend) ResetLoginFailures(context.Context, int64) error { return nil }
+
+func (f *fakeBackend) Balances(_ context.Context, id int64) (map[string]decimal.Decimal, error) {
+	if id != f.user.ID {
+		return nil, store.ErrNotFound
+	}
+	return map[string]decimal.Decimal{"KSH": decimal.NewFromInt(100)}, nil
+}
+
+func (f *fakeBackend) Transfer(_ context.Context, _, _ int64, _ string, amount decimal.Decimal) (decimal.Decimal, decimal.Decimal, error) {
+	f.lastTransfer = amount
+	return f.fromBalance, f.toBalance, nil
+}
+
+func (f *fakeBackend) Convert(context.Context, int64, string, string, decimal.Decimal, decimal.Decimal) (decimal.Decimal, decimal.Decimal, error) {
+	return decimal.Zero, decimal.Zero, nil
+}
+
+func (f *fakeBackend) TransactionByID(_ context.Context, id int64) (models.Transaction, error) {
+	if id != f.transaction.ID {
+		return models.Transaction{}, store.ErrNotFound
+	}
+	return f.transaction, nil
+}
+
+func (f *fakeBackend) UserTransactions(_ context.Context, _ int64, page, size int) ([]models.Transaction, store.TransactionStats, error) {
+	f.lastPage, f.lastSize = page, size
+	return []models.Transaction{f.transaction}, store.TransactionStats{TotalTransactions: 1}, nil
+}
+
+func (f *fakeBackend) CreatePendingMpesaDeposit(_ context.Context, userID int64, amount decimal.Decimal, externalID string) (models.Transaction, error) {
+	f.transaction = models.Transaction{
+		ID:              22,
+		UserID:          userID,
+		Type:            "DEPOSIT",
+		Provider:        "MPESA",
+		Amount:          amount,
+		Currency:        "KSH",
+		Status:          "PENDING",
+		ExternalID:      externalID,
+		TransactionCode: "MP2NP-1234ABCD",
+	}
+	return f.transaction, nil
+}
+
+func (f *fakeBackend) TransactionByExternalID(_ context.Context, externalID string) (models.Transaction, error) {
+	if f.transaction.ExternalID != externalID {
+		return models.Transaction{}, store.ErrNotFound
+	}
+	return f.transaction, nil
+}
+
+func (f *fakeBackend) SettleMpesaCallback(_ context.Context, externalID, resultCode, _, _ string, amount *decimal.Decimal, details map[string]any) (bool, error) {
+	if externalID != f.transaction.ExternalID {
+		return false, store.ErrNotFound
+	}
+	f.settled++
+	f.callbackCode = resultCode
+	f.callbackAmount = amount
+	f.callbackDetails = details
+	return true, nil
+}
+
+func (f *fakeBackend) CreatePendingBankDeposit(_ context.Context, input store.BankDepositIntent) (models.Transaction, error) {
+	f.bankDepositInput = input
+	f.bankDepositCalls++
+	f.transaction = models.Transaction{
+		ID:              31,
+		UserID:          input.UserID,
+		Type:            "DEPOSIT",
+		Provider:        "BANK",
+		Amount:          input.Amount,
+		Currency:        "KSH",
+		Status:          "PENDING",
+		ExternalID:      "REF-123",
+		TransactionCode: "BK2NP-ABCDEF12",
+	}
+	return f.transaction, nil
+}
+
+func (f *fakeBackend) ReserveMpesaWithdrawal(_ context.Context, userID int64, amount decimal.Decimal, phone string) (store.MpesaWithdrawalReservation, error) {
+	f.withdrawalReserveCalls++
+	f.withdrawalPhone, f.withdrawalAmount = phone, amount
+	f.transaction = models.Transaction{
+		ID:              41,
+		UserID:          userID,
+		Type:            "WITHDRAW",
+		Provider:        "MPESA",
+		Amount:          amount,
+		Currency:        "KSH",
+		Status:          "PROCESSING",
+		ExternalID:      "WDR_123",
+		TransactionCode: "NP2MP-1234ABCD",
+	}
+	return store.MpesaWithdrawalReservation{Transaction: f.transaction, Fee: decimal.RequireFromString("5.75")}, nil
+}
+
+func (f *fakeBackend) UpdateMpesaWithdrawalProviderResponse(_ context.Context, _ int64, response map[string]any) (models.Transaction, error) {
+	f.withdrawalProviderUpdates++
+	if reference := mpesaString(response["ConversationID"]); reference != "" {
+		f.transaction.ExternalID = reference
+	} else if reference := mpesaString(response["OriginatorConversationID"]); reference != "" {
+		f.transaction.ExternalID = reference
+	}
+	return f.transaction, nil
+}
+
+func (f *fakeBackend) FailMpesaWithdrawalInitiation(_ context.Context, _ int64, _ map[string]any) error {
+	f.withdrawalFailures++
+	f.transaction.Status = "FAILED"
+	return nil
+}
+
+func (f *fakeBackend) ProcessMpesaWithdrawalCallback(_ context.Context, reference string, timeout bool, resultCode string, _ map[string]any) (bool, error) {
+	if reference != f.transaction.ExternalID {
+		return false, store.ErrNotFound
+	}
+	if strings.EqualFold(f.transaction.Status, "COMPLETED") || strings.EqualFold(f.transaction.Status, "FAILED") {
+		return false, nil
+	}
+	f.withdrawalCallbackCalls++
+	f.withdrawalCallbackRef = reference
+	f.withdrawalCallbackTimeout = timeout
+	f.withdrawalCallbackCode = resultCode
+	if !timeout && resultCode == "0" {
+		f.transaction.Status = "COMPLETED"
+	} else {
+		f.transaction.Status = "FAILED"
+	}
+	return true, nil
+}
+
+type fakeMpesaProvider struct {
+	stkResponse    map[string]any
+	statusResponse map[string]any
+	b2cResponse    map[string]any
+	stkPhone       string
+	stkAmount      decimal.Decimal
+	stkReference   string
+	b2cPhone       string
+	b2cAmount      decimal.Decimal
+	b2cRemarks     string
+	stkCalls       int
+	statusCalls    int
+	b2cCalls       int
+	stkError       error
+	statusError    error
+	b2cError       error
+}
+
+func (f *fakeMpesaProvider) InitiateSTKPush(_ context.Context, phone string, amount decimal.Decimal, reference string) (map[string]any, error) {
+	f.stkCalls++
+	f.stkPhone, f.stkAmount, f.stkReference = phone, amount, reference
+	return f.stkResponse, f.stkError
+}
+
+func (f *fakeMpesaProvider) CheckSTKStatus(_ context.Context, _ string) (map[string]any, error) {
+	f.statusCalls++
+	return f.statusResponse, f.statusError
+}
+
+func (f *fakeMpesaProvider) InitiateB2C(_ context.Context, phone string, amount decimal.Decimal, remarks string) (map[string]any, error) {
+	f.b2cCalls++
+	f.b2cPhone, f.b2cAmount, f.b2cRemarks = phone, amount, remarks
+	return f.b2cResponse, f.b2cError
+}
+
+func (f *fakeMpesaProvider) VerifyB2CCallbackToken(token string) bool {
+	return token == "test-callback-secret-with-at-least-32-bytes"
+}
+
+func TestRegisterHashesPasswordAndCreatesExpectedWalletCurrencies(t *testing.T) {
+	backend := &fakeBackend{}
+	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(
+		`{"fullName":"Ada Lovelace","email":"ada@example.com","password":"correct horse","countryCode":"KE","mpesaNumber":"254712345678"}`,
+	))
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("register status %d: %s", response.Code, response.Body)
+	}
+	if backend.registration.Password == "correct horse" {
+		t.Fatal("password was stored without hashing")
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(backend.registration.Password), []byte("correct horse")); err != nil {
+		t.Fatalf("stored hash does not verify: %v", err)
+	}
+	if strings.Join(backend.registration.Currencies, ",") != "USD,KSH" {
+		t.Fatalf("unexpected initial currencies: %v", backend.registration.Currencies)
+	}
+	if strings.Contains(response.Body.String(), "correct horse") {
+		t.Fatal("registration response exposed the password")
+	}
+}
+
+func TestAuthenticatedUserRoutesAreScopedToTokenSubject(t *testing.T) {
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER", AccountStatus: "ACTIVE"}}
+	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
+	token, err := auth.Issue([]byte("test-secret-with-32-bytes-long-enough"), "ada@example.com", "USER", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		path string
+		want int
+	}{
+		{path: "/api/users/1/balance", want: http.StatusOK},
+		{path: "/api/users/2/balance", want: http.StatusForbidden},
+		{path: "/api/users/1/balance", want: http.StatusUnauthorized},
+	} {
+		request := httptest.NewRequest(http.MethodGet, test.path, nil)
+		if test.want != http.StatusUnauthorized {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		if response.Code != test.want {
+			t.Errorf("%s status %d, want %d", test.path, response.Code, test.want)
+		}
+	}
+}
+
+func TestTransferParsesExactDecimalAmount(t *testing.T) {
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER", AccountStatus: "ACTIVE"}}
+	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
+	token, err := auth.Issue([]byte("test-secret-with-32-bytes-long-enough"), "ada@example.com", "USER", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/users/1/transfer?toUserId=2&currency=KSH&amount=0.123456789", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("transfer status %d: %s", response.Code, response.Body)
+	}
+	if !backend.lastTransfer.Equal(decimal.RequireFromString("0.123456789")) {
+		t.Fatalf("transfer amount lost precision: %s", backend.lastTransfer)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil || envelope["success"] != true {
+		t.Fatalf("invalid success response: %s (err %v)", response.Body, err)
+	}
+}
+
+func TestCorsAllowsConfiguredWebAndLocalOriginsOnly(t *testing.T) {
+	server := New(&fakeBackend{}, "test-secret-with-32-bytes-long-enough", time.Hour)
+	for _, test := range []struct {
+		origin string
+		want   string
+	}{
+		{origin: "https://nyle-pay.vercel.app", want: "https://nyle-pay.vercel.app"},
+		{origin: "http://localhost:3000", want: "http://localhost:3000"},
+		{origin: "http://localhost.attacker.test:3000", want: ""},
+	} {
+		request := httptest.NewRequest(http.MethodOptions, "/api/users/1", nil)
+		request.Header.Set("Origin", test.origin)
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		if got := response.Header().Get("Access-Control-Allow-Origin"); got != test.want {
+			t.Errorf("origin %q allowed as %q, want %q", test.origin, got, test.want)
+		}
+	}
+}
+
+func TestMpesaDepositRequiresOwnerAndPersistsAcceptedCheckout(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	provider := &fakeMpesaProvider{
+		stkResponse: map[string]any{"ResponseCode": "0", "CheckoutRequestID": "ws_CO_123"},
+	}
+	server := NewWithMpesa(backend, secret, time.Hour, provider)
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name       string
+		userID     int
+		authorized bool
+		wantStatus int
+	}{
+		{name: "unauthenticated", userID: 1, wantStatus: http.StatusUnauthorized},
+		{name: "different user", userID: 2, authorized: true, wantStatus: http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/payments/deposit/mpesa",
+				strings.NewReader(fmt.Sprintf(`{"userId":%d,"amount":10,"currency":"KSH","mpesaNumber":"254712345678","method":"MPESA"}`, test.userID)))
+			if test.authorized {
+				request.Header.Set("Authorization", "Bearer "+token)
+			}
+			response := httptest.NewRecorder()
+			server.Handler().ServeHTTP(response, request)
+			if response.Code != test.wantStatus {
+				t.Fatalf("status %d, want %d: %s", response.Code, test.wantStatus, response.Body)
+			}
+		})
+	}
+	if provider.stkCalls != 0 {
+		t.Fatalf("provider called before ownership was verified: %d calls", provider.stkCalls)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/deposit/mpesa", strings.NewReader(
+		`{"userId":1,"amount":10.99,"currency":"KES","mpesaNumber":"0712345678","method":"MPESA"}`,
+	))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("deposit status %d: %s", response.Code, response.Body)
+	}
+	if provider.stkCalls != 1 || provider.stkPhone != "254712345678" ||
+		!provider.stkAmount.Equal(decimal.RequireFromString("10.99")) ||
+		!strings.HasPrefix(provider.stkReference, "DEPOSIT_") {
+		t.Fatalf("unexpected provider invocation: %#v", provider)
+	}
+	if backend.transaction.ExternalID != "ws_CO_123" || backend.transaction.Currency != "KSH" ||
+		!backend.transaction.Amount.Equal(decimal.RequireFromString("10.99")) ||
+		backend.transaction.Status != "PENDING" {
+		t.Fatalf("unexpected pending transaction: %#v", backend.transaction)
+	}
+}
+
+func TestMpesaCallbackVerifiesProviderStatusAndAcknowledgesReplay(t *testing.T) {
+	backend := &fakeBackend{transaction: models.Transaction{
+		ID: 22, UserID: 1, Type: "DEPOSIT", Provider: "MPESA",
+		Amount: decimal.RequireFromString("10.99"), Currency: "KSH",
+		Status: "PENDING", ExternalID: "ws_CO_123",
+	}}
+	provider := &fakeMpesaProvider{statusResponse: map[string]any{
+		"CheckoutRequestID": "ws_CO_123", "ResultCode": "0",
+	}}
+	server := NewWithMpesa(backend, "test-secret-with-32-bytes-long-enough", time.Hour, provider)
+	payload := `{"Body":{"stkCallback":{"ResultCode":0,"ResultDesc":"Success","CheckoutRequestID":"ws_CO_123","MerchantRequestID":"merchant-1","CallbackMetadata":{"Item":[{"Name":"Amount","Value":10},{"Name":"MpesaReceiptNumber","Value":"RCP123"},{"Name":"PhoneNumber","Value":254712345678}]}}}}`
+
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/webhook/mpesa", strings.NewReader(payload))
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || backend.settled != 1 {
+		t.Fatalf("callback response status=%d settled=%d: %s", response.Code, backend.settled, response.Body)
+	}
+	if provider.statusCalls != 1 || backend.callbackCode != "0" ||
+		backend.callbackAmount == nil || !backend.callbackAmount.Equal(decimal.NewFromInt(10)) ||
+		mpesaString(backend.callbackDetails["MpesaReceiptNumber"]) != "RCP123" {
+		t.Fatalf("unexpected settlement arguments: provider=%#v backend=%#v", provider, backend)
+	}
+
+	backend.transaction.Status = "COMPLETED"
+	replay := httptest.NewRequest(http.MethodPost, "/api/payments/webhook/mpesa", strings.NewReader(payload))
+	replayResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(replayResponse, replay)
+	if replayResponse.Code != http.StatusOK || backend.settled != 1 || provider.statusCalls != 1 {
+		t.Fatalf("replayed callback was not safely acknowledged: status=%d settled=%d status checks=%d",
+			replayResponse.Code, backend.settled, provider.statusCalls)
+	}
+}
+
+func TestMpesaCallbackDoesNotSettleWhenProviderStatusDoesNotMatch(t *testing.T) {
+	backend := &fakeBackend{transaction: models.Transaction{
+		ID: 22, UserID: 1, Type: "DEPOSIT", Provider: "MPESA",
+		Amount: decimal.NewFromInt(10), Currency: "KSH",
+		Status: "PENDING", ExternalID: "ws_CO_123",
+	}}
+	provider := &fakeMpesaProvider{statusResponse: map[string]any{
+		"CheckoutRequestID": "ws_CO_other", "ResultCode": "0",
+	}}
+	server := NewWithMpesa(backend, "test-secret-with-32-bytes-long-enough", time.Hour, provider)
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/webhook/mpesa", strings.NewReader(
+		`{"Body":{"stkCallback":{"ResultCode":0,"CheckoutRequestID":"ws_CO_123"}}}`,
+	))
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable || backend.settled != 0 {
+		t.Fatalf("unverified callback was not rejected: status=%d settled=%d", response.Code, backend.settled)
+	}
+}
+
+func TestMpesaCallbackRejectsAmountDifferentFromRequestedSTKCharge(t *testing.T) {
+	backend := &fakeBackend{transaction: models.Transaction{
+		ID: 22, UserID: 1, Type: "DEPOSIT", Provider: "MPESA",
+		Amount: decimal.RequireFromString("10.99"), Currency: "KSH",
+		Status: "PENDING", ExternalID: "ws_CO_123",
+	}}
+	provider := &fakeMpesaProvider{statusResponse: map[string]any{
+		"CheckoutRequestID": "ws_CO_123", "ResultCode": "0",
+	}}
+	server := NewWithMpesa(backend, "test-secret-with-32-bytes-long-enough", time.Hour, provider)
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/webhook/mpesa", strings.NewReader(
+		`{"Body":{"stkCallback":{"ResultCode":0,"CheckoutRequestID":"ws_CO_123","CallbackMetadata":{"Item":[{"Name":"Amount","Value":1000}]}}}}`,
+	))
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable || backend.settled != 0 {
+		t.Fatalf("callback with altered amount was not rejected: status=%d settled=%d", response.Code, backend.settled)
+	}
+}
+
+func TestBankDepositReturnsConfiguredInstructionsAndPendingReference(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	collection := config.BankCollectionConfig{
+		BankName:      "Settlement Bank",
+		BankCode:      "COLLECT01",
+		AccountName:   "NylePay Collections",
+		AccountNumber: "99887766",
+		SwiftCode:     "NYLPKE01",
+	}
+	server := NewWithPaymentConfig(backend, secret, time.Hour, nil, collection)
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/deposit/bank", strings.NewReader(
+		`{"userId":1,"amount":150.25,"currency":"KES","method":"BANK","bankCode":"kcb","bankName":" KCB Bank ","bankAccount":"12-34 567","accountName":" Ada Lovelace ","country":"ke","bankReference":" ref-123 "}`,
+	))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("bank deposit status %d: %s", response.Code, response.Body)
+	}
+	if backend.bankDepositCalls != 1 || backend.bankDepositInput.UserID != 1 ||
+		!backend.bankDepositInput.Amount.Equal(decimal.RequireFromString("150.25")) ||
+		backend.bankDepositInput.BankCode != "kcb" ||
+		backend.bankDepositInput.BankName != " KCB Bank " ||
+		backend.bankDepositInput.AccountNumber != "12-34 567" ||
+		backend.bankDepositInput.Country != "ke" ||
+		backend.bankDepositInput.RequestedReference != " ref-123 " {
+		t.Fatalf("unexpected bank deposit intent: %#v", backend.bankDepositInput)
+	}
+	if backend.transaction.Type != "DEPOSIT" || backend.transaction.Provider != "BANK" ||
+		backend.transaction.Status != "PENDING" {
+		t.Fatalf("bank deposit was not kept pending: %#v", backend.transaction)
+	}
+
+	var envelope struct {
+		Success bool           `json:"success"`
+		Message string         `json:"message"`
+		Data    map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if !envelope.Success || envelope.Message != "Bank deposit instructions generated" ||
+		envelope.Data["reference"] != "REF-123" || envelope.Data["status"] != "PENDING" ||
+		envelope.Data["transactionCode"] != "BK2NP-ABCDEF12" {
+		t.Fatalf("unexpected bank deposit response: %#v", envelope)
+	}
+	details, ok := envelope.Data["bankDetails"].(map[string]any)
+	if !ok || details["bankName"] != collection.BankName || details["bankCode"] != collection.BankCode ||
+		details["accountNumber"] != collection.AccountNumber || details["accountName"] != collection.AccountName ||
+		details["swiftCode"] != collection.SwiftCode || details["reference"] != "REF-123" ||
+		details["currency"] != "KSH" || details["amount"] != float64(150.25) {
+		t.Fatalf("unexpected collection details: %#v", envelope.Data["bankDetails"])
+	}
+	if !strings.Contains(envelope.Data["instructions"].(string), "BK2NP-ABCDEF12") {
+		t.Fatalf("instructions omitted transaction code: %#v", envelope.Data["instructions"])
+	}
+}
+
+func TestBankDepositRejectsPlaceholderCollectionAccount(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	server := New(backend, secret, time.Hour)
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/deposit/bank", strings.NewReader(
+		`{"userId":1,"amount":150,"currency":"KES","method":"BANK","bankCode":"kcb","bankAccount":"12345"}`,
+	))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable || backend.bankDepositCalls != 0 {
+		t.Fatalf("placeholder collection account was used: status=%d calls=%d body=%s",
+			response.Code, backend.bankDepositCalls, response.Body)
+	}
+}
+
+func TestBankDepositValidatesMethodAndRequiredSourceDetails(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	server := New(backend, secret, time.Hour)
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name        string
+		body        string
+		wantMessage string
+	}{
+		{
+			name:        "wrong method",
+			body:        `{"userId":1,"amount":10,"currency":"KSH","method":"MPESA"}`,
+			wantMessage: "Deposit method must be BANK",
+		},
+		{
+			name:        "missing bank code and name",
+			body:        `{"userId":1,"amount":10,"currency":"KSH","method":"BANK","bankAccount":"1234"}`,
+			wantMessage: "bankCode is required for bank deposits",
+		},
+		{
+			name:        "missing account",
+			body:        `{"userId":1,"amount":10,"currency":"KSH","method":"BANK","bankCode":"KCB"}`,
+			wantMessage: "bankAccount is required for bank deposits",
+		},
+		{
+			name:        "amount below minimum",
+			body:        `{"userId":1,"amount":9.99,"currency":"KSH","method":"BANK","bankCode":"KCB","bankAccount":"1234"}`,
+			wantMessage: "Minimum deposit is 10",
+		},
+		{
+			name:        "currency required",
+			body:        `{"userId":1,"amount":10,"method":"BANK","bankCode":"KCB","bankAccount":"1234"}`,
+			wantMessage: "Currency is required",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/payments/deposit/bank", strings.NewReader(test.body))
+			request.Header.Set("Authorization", "Bearer "+token)
+			response := httptest.NewRecorder()
+			server.Handler().ServeHTTP(response, request)
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), test.wantMessage) {
+				t.Fatalf("status=%d body=%s; want 400 containing %q", response.Code, response.Body, test.wantMessage)
+			}
+		})
+	}
+	if backend.bankDepositCalls != 0 {
+		t.Fatalf("invalid requests created %d deposit intents", backend.bankDepositCalls)
+	}
+}
+
+func TestMpesaWithdrawalReservesAndStaysProcessingUntilResultCallback(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	provider := &fakeMpesaProvider{b2cResponse: map[string]any{
+		"ResponseCode": "0", "ConversationID": "AG_123", "OriginatorConversationID": "AG_ORIG_123",
+	}}
+	server := NewWithMpesa(backend, secret, time.Hour, provider)
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/withdraw", strings.NewReader(
+		`{"userId":1,"amount":125.50,"currency":"KES","method":"MPESA","mpesaNumber":"254712345678"}`,
+	))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("withdraw status %d: %s", response.Code, response.Body)
+	}
+	if backend.withdrawalReserveCalls != 1 || provider.b2cCalls != 1 ||
+		backend.withdrawalPhone != "254712345678" || provider.b2cPhone != "254712345678" ||
+		!provider.b2cAmount.Equal(decimal.RequireFromString("125.50")) ||
+		provider.b2cRemarks != "NylePay Withdrawal" ||
+		backend.transaction.Status != "PROCESSING" ||
+		backend.withdrawalProviderUpdates != 1 {
+		t.Fatalf("unexpected withdrawal initiation state: backend=%#v provider=%#v", backend, provider)
+	}
+	var envelope struct {
+		Success bool           `json:"success"`
+		Message string         `json:"message"`
+		Data    map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if !envelope.Success || envelope.Data["status"] != "PROCESSING" ||
+		envelope.Data["currency"] != "KSH" || envelope.Data["method"] != "MPESA" ||
+		envelope.Data["estimatedCompletion"] != "1-3 business days" {
+		t.Fatalf("unexpected withdrawal response: %#v", envelope)
+	}
+
+	callback := httptest.NewRequest(http.MethodPost, "/api/payments/webhook/mpesa/result?token=test-callback-secret-with-at-least-32-bytes", strings.NewReader(
+		`{"Result":{"ResultCode":0,"ResultDesc":"The service request is processed successfully.","ConversationID":"AG_123","OriginatorConversationID":"AG_ORIG_123","TransactionID":"TX123","ResultParameters":{"ResultParameter":[{"Key":"TransactionReceipt","Value":"RCP123"}]}}}`,
+	))
+	callbackResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(callbackResponse, callback)
+	if callbackResponse.Code != http.StatusOK || callbackResponse.Body.String() != "Result processed successfully" ||
+		backend.transaction.Status != "COMPLETED" || backend.withdrawalCallbackCalls != 1 ||
+		backend.withdrawalCallbackRef != "AG_123" || backend.withdrawalCallbackCode != "0" ||
+		backend.withdrawalFailures != 0 {
+		t.Fatalf("result callback response=%d %q state=%#v", callbackResponse.Code, callbackResponse.Body, backend)
+	}
+
+	replay := httptest.NewRequest(http.MethodPost, "/api/payments/webhook/mpesa/result?token=test-callback-secret-with-at-least-32-bytes", strings.NewReader(
+		`{"Result":{"ResultCode":0,"ConversationID":"AG_123"}}`,
+	))
+	replayResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(replayResponse, replay)
+	if replayResponse.Code != http.StatusOK || backend.withdrawalCallbackCalls != 1 {
+		t.Fatalf("replayed callback changed final state: %d calls=%d", replayResponse.Code, backend.withdrawalCallbackCalls)
+	}
+}
+
+func TestMpesaWithdrawalFailureAndTimeoutCallbacksArePublicAndTerminal(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		path        string
+		payload     string
+		isTimeout   bool
+		wantMessage string
+	}{
+		{
+			name:        "failed result refunds",
+			path:        "/api/payments/webhook/mpesa/result",
+			payload:     `{"Result":{"ResultCode":1032,"ConversationID":"AG_FAIL","OriginatorConversationID":"AG_ORIG_FAIL"}}`,
+			wantMessage: "Result processed successfully",
+		},
+		{
+			name:        "timeout refunds",
+			path:        "/api/payments/webhook/mpesa/timeout",
+			payload:     `{"Result":{"ResultCode":0,"ConversationID":"AG_TIMEOUT","OriginatorConversationID":"AG_ORIG_TIMEOUT"}}`,
+			isTimeout:   true,
+			wantMessage: "Timeout processed successfully",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &fakeBackend{transaction: models.Transaction{
+				ID: 51, UserID: 1, Type: "WITHDRAW", Provider: "MPESA",
+				Amount: decimal.NewFromInt(250), Currency: "KSH",
+				Status: "PROCESSING", ExternalID: "AG_FAIL",
+			}}
+			if test.isTimeout {
+				backend.transaction.ExternalID = "AG_TIMEOUT"
+			}
+			server := NewWithMpesa(
+				backend,
+				"test-secret-with-32-bytes-long-enough",
+				time.Hour,
+				&fakeMpesaProvider{},
+			)
+			request := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.payload))
+			request.URL.RawQuery = "token=test-callback-secret-with-at-least-32-bytes"
+			response := httptest.NewRecorder()
+			server.Handler().ServeHTTP(response, request)
+			if response.Code != http.StatusOK || response.Body.String() != test.wantMessage ||
+				backend.transaction.Status != "FAILED" || backend.withdrawalCallbackCalls != 1 ||
+				backend.withdrawalCallbackTimeout != test.isTimeout {
+				t.Fatalf("callback response=%d %q state=%#v", response.Code, response.Body, backend)
+			}
+		})
+	}
+}
+
+func TestMpesaDisbursementCallbacksRequireConfiguredSharedToken(t *testing.T) {
+	backend := &fakeBackend{transaction: models.Transaction{
+		ID: 52, UserID: 1, Type: "WITHDRAW", Provider: "MPESA",
+		Amount: decimal.NewFromInt(250), Currency: "KSH",
+		Status: "PROCESSING", ExternalID: "AG_123",
+	}}
+	server := NewWithMpesa(
+		backend,
+		"test-secret-with-32-bytes-long-enough",
+		time.Hour,
+		&fakeMpesaProvider{},
+	)
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/webhook/mpesa/result", strings.NewReader(
+		`{"Result":{"ResultCode":0,"ConversationID":"AG_123"}}`,
+	))
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized || backend.withdrawalCallbackCalls != 0 {
+		t.Fatalf("callback without shared token was processed: status=%d calls=%d", response.Code, backend.withdrawalCallbackCalls)
+	}
+}
+
+func TestAmbiguousMpesaWithdrawalInitiationKeepsFundsReserved(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	provider := &fakeMpesaProvider{b2cError: fmt.Errorf("connection lost after request")}
+	server := NewWithMpesa(backend, secret, time.Hour, provider)
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/withdraw", strings.NewReader(
+		`{"userId":1,"amount":150,"currency":"KSH","method":"MPESA","mpesaNumber":"254712345678"}`,
+	))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusAccepted || backend.transaction.Status != "PROCESSING" ||
+		backend.withdrawalFailures != 0 {
+		t.Fatalf("ambiguous request was incorrectly refunded: status=%d transaction=%s failures=%d",
+			response.Code, backend.transaction.Status, backend.withdrawalFailures)
+	}
+}
+
+func TestDefinitiveMpesaB2CRejectionRefundsReservation(t *testing.T) {
+	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth/v1/generate" {
+			_, _ = w.Write([]byte(`{"access_token":"access-token"}`))
+			return
+		}
+		http.Error(w, "invalid B2C request", http.StatusBadRequest)
+	}))
+	defer providerServer.Close()
+	client := mpesa.NewClient(config.MpesaConfig{
+		ConsumerKey:        "consumer-key",
+		ConsumerSecret:     "consumer-secret",
+		Shortcode:          "174379",
+		InitiatorName:      "nylepay",
+		SecurityCredential: "encoded-credential",
+		ResultURL:          "https://payments.example.test/api/payments/webhook/mpesa/result",
+		TimeoutURL:         "https://payments.example.test/api/payments/webhook/mpesa/timeout",
+		WebhookSecret:      "callback-secret-with-at-least-32-bytes",
+	}, providerServer.Client(), providerServer.URL)
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	server := NewWithMpesa(backend, secret, time.Hour, client)
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/withdraw", strings.NewReader(
+		`{"userId":1,"amount":150,"currency":"KSH","method":"MPESA","mpesaNumber":"254712345678"}`,
+	))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || backend.withdrawalReserveCalls != 1 ||
+		backend.withdrawalFailures != 1 || backend.transaction.Status != "FAILED" {
+		t.Fatalf("definitive rejection was not refunded: status=%d reserve=%d failures=%d transaction=%s",
+			response.Code, backend.withdrawalReserveCalls, backend.withdrawalFailures, backend.transaction.Status)
+	}
+}
+
+func TestAccountUpdatesPreserveValidationAndDoNotClaimSmsWasSent(t *testing.T) {
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
+	token, err := auth.Issue([]byte("test-secret-with-32-bytes-long-enough"), "ada@example.com", "USER", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(path, method, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		return response
+	}
+
+	profileResponse := send("/api/users/1/profile", http.MethodPut,
+		`{"fullName":"Ada Lovelace","phoneNumber":"+254712345678"}`)
+	if profileResponse.Code != http.StatusOK || backend.lastFullName != "Ada Lovelace" {
+		t.Fatalf("profile update failed: %d %s", profileResponse.Code, profileResponse.Body)
+	}
+	bankResponse := send("/api/users/1/bank?bankAccountNumber=123-45-678&bankName=KCB", http.MethodPut, "")
+	if bankResponse.Code != http.StatusOK || backend.lastBank != "12345678" || backend.user.BankVerificationStatus != "PENDING" {
+		t.Fatalf("bank update failed: %d %s", bankResponse.Code, bankResponse.Body)
+	}
+	mpesaResponse := send("/api/users/1/mpesa?mpesaNumber=254712345678", http.MethodPut, "")
+	if mpesaResponse.Code != http.StatusOK || !strings.Contains(mpesaResponse.Body.String(), "SMS is unavailable") ||
+		!strings.Contains(mpesaResponse.Body.String(), `"smsSent":false`) {
+		t.Fatalf("M-Pesa update falsely claimed SMS delivery or failed: %d %s", mpesaResponse.Code, mpesaResponse.Body)
+	}
+	invalidResponse := send("/api/users/1/mpesa?mpesaNumber=123", http.MethodPut, "")
+	if invalidResponse.Code != http.StatusBadRequest {
+		t.Fatalf("invalid M-Pesa number accepted: %d", invalidResponse.Code)
+	}
+}
+
+func TestTransactionReadsArePaginatedAndScopedToOwner(t *testing.T) {
+	backend := &fakeBackend{
+		user:        models.User{ID: 1, Email: "ada@example.com", Role: "USER"},
+		transaction: models.Transaction{ID: 90, UserID: 1, Type: "DEPOSIT", Status: "COMPLETED"},
+	}
+	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
+	token, err := auth.Issue([]byte("test-secret-with-32-bytes-long-enough"), "ada@example.com", "USER", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/payments/user/1/transactions?page=2&size=5", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || backend.lastPage != 2 || backend.lastSize != 5 {
+		t.Fatalf("transaction list pagination failed: %d %s", response.Code, response.Body)
+	}
+	var envelope struct {
+		Data struct {
+			Page         int                  `json:"page"`
+			Size         int                  `json:"size"`
+			Transactions []models.Transaction `json:"transactions"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.Data.Page != 2 || envelope.Data.Size != 5 || len(envelope.Data.Transactions) != 1 {
+		t.Fatalf("unexpected page response: %+v", envelope.Data)
+	}
+
+	detail := httptest.NewRequest(http.MethodGet, "/api/payments/transaction/90", nil)
+	detail.Header.Set("Authorization", "Bearer "+token)
+	detailResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(detailResponse, detail)
+	if detailResponse.Code != http.StatusOK {
+		t.Fatalf("transaction detail failed: %d %s", detailResponse.Code, detailResponse.Body)
+	}
+	backend.transaction.UserID = 2
+	detail = httptest.NewRequest(http.MethodGet, "/api/payments/transaction/90", nil)
+	detail.Header.Set("Authorization", "Bearer "+token)
+	detailResponse = httptest.NewRecorder()
+	server.Handler().ServeHTTP(detailResponse, detail)
+	if detailResponse.Code != http.StatusForbidden {
+		t.Fatalf("transaction detail leaked another user's data: status %d", detailResponse.Code)
+	}
+}
+
+func TestAppPINIsHashedAndOnlyValidPINUnlocks(t *testing.T) {
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
+	token, err := auth.Issue([]byte("test-secret-with-32-bytes-long-enough"), "ada@example.com", "USER", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(pin string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"pin": pin})
+		request := httptest.NewRequest(http.MethodPost, "/api/app-pin/setup", strings.NewReader(string(body)))
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		return response
+	}
+	setup := call("0492")
+	if setup.Code != http.StatusOK {
+		t.Fatalf("PIN setup failed: %d %s", setup.Code, setup.Body)
+	}
+	if backend.pinHash == "0492" || bcrypt.CompareHashAndPassword([]byte(backend.pinHash), []byte("0492")) != nil {
+		t.Fatal("PIN was not stored as a valid BCrypt hash")
+	}
+	if response := call("49x2"); response.Code != http.StatusBadRequest {
+		t.Fatalf("malformed PIN was accepted: %d", response.Code)
+	}
+
+	verify := func(pin string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"pin": pin})
+		request := httptest.NewRequest(http.MethodPost, "/api/app-pin/verify", strings.NewReader(string(body)))
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		return response
+	}
+	if response := verify("0000"); response.Code != http.StatusUnauthorized || backend.pinUnlocks != 0 {
+		t.Fatalf("invalid PIN unlocked the app: status %d unlocks %d", response.Code, backend.pinUnlocks)
+	}
+	if response := verify("0492"); response.Code != http.StatusOK || backend.pinUnlocks != 1 {
+		t.Fatalf("valid PIN verification failed: status %d unlocks %d", response.Code, backend.pinUnlocks)
+	}
+}
+
+func TestRefreshTokenRequiresValidSignatureExpiryAndExistingSubject(t *testing.T) {
+	key := []byte("test-secret-with-32-bytes-long-enough")
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	server := New(backend, string(key), time.Hour)
+	refresh, err := auth.Issue(key, backend.user.Email, backend.user.Role, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/refresh-token?refreshToken="+url.QueryEscape(refresh), nil)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("valid refresh token rejected: %d %s", response.Code, response.Body)
+	}
+	var envelope struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	access, ok := envelope.Data["accessToken"]
+	if !ok {
+		t.Fatalf("refreshed access token missing: %s", response.Body)
+	}
+	claims, err := auth.Parse(key, access)
+	if err != nil || claims.Subject != backend.user.Email {
+		t.Fatalf("returned access token invalid: claims=%+v err=%v", claims, err)
+	}
+
+	expired, err := auth.Issue(key, backend.user.Email, "USER", -time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		token string
+		want  int
+	}{
+		{token: "tampered", want: http.StatusUnauthorized},
+		{token: expired, want: http.StatusUnauthorized},
+		{token: "", want: http.StatusBadRequest},
+	} {
+		target := "/api/auth/refresh-token"
+		if test.token != "" {
+			target += "?refreshToken=" + url.QueryEscape(test.token)
+		}
+		request = httptest.NewRequest(http.MethodPost, target, nil)
+		response = httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		if response.Code != test.want {
+			t.Errorf("refresh token %q returned %d, want %d", test.token, response.Code, test.want)
+		}
+	}
+}
+
+func TestLogoutAcknowledgesButDoesNotRevokeAccessToken(t *testing.T) {
+	key := []byte("test-secret-with-32-bytes-long-enough")
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	server := New(backend, string(key), time.Hour)
+	token, err := auth.Issue(key, backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logout := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	logoutResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(logoutResponse, logout)
+	if logoutResponse.Code != http.StatusOK {
+		t.Fatalf("logout acknowledgement failed: %d %s", logoutResponse.Code, logoutResponse.Body)
+	}
+	profile := httptest.NewRequest(http.MethodGet, "/api/users/1/balance", nil)
+	profile.Header.Set("Authorization", "Bearer "+token)
+	profileResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(profileResponse, profile)
+	if profileResponse.Code != http.StatusOK {
+		t.Fatalf("stateless logout unexpectedly revoked token: %d %s", profileResponse.Code, profileResponse.Body)
+	}
+}

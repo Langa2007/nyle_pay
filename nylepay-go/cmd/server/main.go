@@ -1,16 +1,20 @@
-// Command server boots the NylePay API.
-// This is the Go replacement for NylepayApplication.java (Spring Boot main).
-//
-// NOTE: Phase 1 of the Java-to-Go conversion. The data layer (models, DTOs,
-// config) is fully ported. HTTP routing, services and security middleware
-// are being ported in subsequent phases — see README.md for the mapping.
+// Command server boots the NylePay Go API.
 package main
 
 import (
+	"context"
+	"database/sql"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
+	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/nyle/nylepay/internal/config"
+	"github.com/nyle/nylepay/internal/httpapi"
+	"github.com/nyle/nylepay/internal/mpesa"
+	"github.com/nyle/nylepay/internal/store"
 )
 
 func main() {
@@ -19,19 +23,76 @@ func main() {
 	if cfg.JWTSecret == "" {
 		log.Fatal("JWT_SECRET is required")
 	}
+	if len([]byte(cfg.JWTSecret)) < 32 {
+		log.Fatal("JWT_SECRET must be at least 32 bytes")
+	}
 	if cfg.DatabaseURL == "" {
 		log.Fatal("SPRING_DATASOURCE_URL is required")
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"success":true,"message":"nylepay go service is up"}`))
-	})
+	db, err := sql.Open("pgx", postgresURL(cfg.DatabaseURL, cfg.DatabaseUser, cfg.DatabasePassword))
+	if err != nil {
+		log.Fatalf("open database: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(20)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(30 * time.Minute)
 
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		log.Fatalf("connect to database: %v", err)
+	}
+	feeRates, err := store.ParseFeeRates(cfg.Fees.ExciseRate, cfg.Fees.VATRate)
+	if err != nil {
+		log.Fatalf("invalid fee configuration: %v", err)
+	}
+	repository := store.NewPostgres(db, feeRates)
+	if err := repository.EnsureSchema(ctx); err != nil {
+		log.Fatalf("ensure database schema: %v", err)
+	}
+
+	mpesaClient := mpesa.NewClient(cfg.Mpesa, nil, "")
+	handler := httpapi.NewWithPaymentConfig(
+		repository,
+		cfg.JWTSecret,
+		time.Duration(cfg.JWTExpiration)*time.Millisecond,
+		mpesaClient,
+		cfg.BankCollection,
+	).Handler()
 	addr := cfg.Address + ":" + cfg.Port
 	log.Printf("nylepay (go) listening on %s", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+}
+
+func postgresURL(rawURL, username, password string) string {
+	rawURL = strings.TrimPrefix(rawURL, "jdbc:")
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		log.Fatalf("invalid database URL: %v", err)
+	}
+	if parsed.User == nil && username != "" {
+		parsed.User = url.UserPassword(username, password)
+	}
+	if parsed.Scheme == "postgresql" {
+		parsed.Scheme = "postgres"
+	}
+	if parsed.Scheme != "postgres" {
+		log.Fatalf("unsupported database URL scheme %q", parsed.Scheme)
+	}
+	if parsed.Host == "" || parsed.Path == "" {
+		log.Fatal("invalid PostgreSQL database URL")
+	}
+	return parsed.String()
 }

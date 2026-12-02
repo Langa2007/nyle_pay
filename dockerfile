@@ -1,19 +1,15 @@
-# syntax=docker/dockerfile:1.7
+FROM golang:1.22-alpine AS build
+WORKDIR /src
 
-FROM eclipse-temurin:25-jdk-alpine AS build
-WORKDIR /app
+COPY nylepay-go/go.mod nylepay-go/go.sum ./
+RUN go mod download
+COPY nylepay-go/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/nylepay ./cmd/server
 
-COPY mvnw pom.xml ./
-COPY .mvn/ .mvn/
-RUN chmod +x mvnw
-RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -ntp -DskipTests dependency:go-offline
-
-COPY src/ src/
-RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -ntp -DskipTests package
-
-FROM eclipse-temurin:25-jre-alpine
-WORKDIR /app
-COPY --from=build /app/target/nylepay-*.jar app.jar
-
+FROM alpine:3.21
+RUN addgroup -S nylepay && adduser -S -G nylepay nylepay \
+    && apk add --no-cache ca-certificates
+COPY --from=build /out/nylepay /usr/local/bin/nylepay
+USER nylepay
 EXPOSE 8080
-ENTRYPOINT ["sh", "-c", "java ${JAVA_OPTS:-} -Dserver.address=0.0.0.0 -Dserver.port=${PORT:-8080} -jar app.jar"]
+ENTRYPOINT ["/usr/local/bin/nylepay"]
