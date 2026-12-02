@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -50,6 +51,19 @@ type fakeBackend struct {
 	withdrawalCallbackRef     string
 	withdrawalCallbackTimeout bool
 	withdrawalCallbackCode    string
+}
+
+type fakeWelcomeMailer struct {
+	calls int
+	to    string
+	name  string
+	err   error
+}
+
+func (f *fakeWelcomeMailer) SendWelcome(_ context.Context, to, name string) error {
+	f.calls++
+	f.to, f.name = to, name
+	return f.err
 }
 
 func (f *fakeBackend) CreateUser(_ context.Context, input store.Registration) (models.User, error) {
@@ -288,7 +302,15 @@ func (f *fakeMpesaProvider) VerifyB2CCallbackToken(token string) bool {
 
 func TestRegisterHashesPasswordAndCreatesExpectedWalletCurrencies(t *testing.T) {
 	backend := &fakeBackend{}
-	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
+	mailer := &fakeWelcomeMailer{}
+	server := NewWithEmailProvider(
+		backend,
+		"test-secret-with-32-bytes-long-enough",
+		time.Hour,
+		nil,
+		defaultBankCollectionConfig(),
+		mailer,
+	)
 	request := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(
 		`{"fullName":"Ada Lovelace","email":"ada@example.com","password":"correct horse","countryCode":"KE","mpesaNumber":"254712345678"}`,
 	))
@@ -308,6 +330,29 @@ func TestRegisterHashesPasswordAndCreatesExpectedWalletCurrencies(t *testing.T) 
 	}
 	if strings.Contains(response.Body.String(), "correct horse") {
 		t.Fatal("registration response exposed the password")
+	}
+	if mailer.calls != 1 || mailer.to != "ada@example.com" || mailer.name != "Ada Lovelace" {
+		t.Fatalf("unexpected welcome email delivery: %#v", mailer)
+	}
+}
+
+func TestRegisterDoesNotFailWhenWelcomeEmailDeliveryFails(t *testing.T) {
+	mailer := &fakeWelcomeMailer{err: errors.New("provider unavailable")}
+	server := NewWithEmailProvider(
+		&fakeBackend{},
+		"test-secret-with-32-bytes-long-enough",
+		time.Hour,
+		nil,
+		defaultBankCollectionConfig(),
+		mailer,
+	)
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/register", strings.NewReader(
+		`{"fullName":"Ada Lovelace","email":"ada@example.com","password":"correct horse","countryCode":"KE"}`,
+	))
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("register status %d: %s", response.Code, response.Body)
 	}
 }
 

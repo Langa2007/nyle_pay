@@ -12,6 +12,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/nyle/nylepay/internal/config"
+	"github.com/nyle/nylepay/internal/email"
 	"github.com/nyle/nylepay/internal/httpapi"
 	"github.com/nyle/nylepay/internal/mpesa"
 	"github.com/nyle/nylepay/internal/store"
@@ -57,12 +58,14 @@ func main() {
 	}
 
 	mpesaClient := mpesa.NewClient(cfg.Mpesa, nil, "")
-	handler := httpapi.NewWithPaymentConfig(
+	emailSender := email.NewResendClient(cfg.Providers.Resend, nil)
+	handler := httpapi.NewWithEmailProvider(
 		repository,
 		cfg.JWTSecret,
 		time.Duration(cfg.JWTExpiration)*time.Millisecond,
 		mpesaClient,
 		cfg.BankCollection,
+		emailSender,
 	).Handler()
 	addr := cfg.Address + ":" + cfg.Port
 	log.Printf("nylepay (go) listening on %s", addr)

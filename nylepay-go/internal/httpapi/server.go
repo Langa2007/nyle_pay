@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -45,10 +46,13 @@ type Backend interface {
 }
 
 type Server struct {
-	backend        Backend
-	jwtSecret      []byte
-	tokenLifetime  time.Duration
-	mpesa          MpesaProvider
+	backend       Backend
+	jwtSecret     []byte
+	tokenLifetime time.Duration
+	mpesa         MpesaProvider
+	email         interface {
+		SendWelcome(context.Context, string, string) error
+	}
 	bankCollection config.BankCollectionConfig
 }
 
@@ -107,6 +111,21 @@ func NewWithPaymentConfig(
 		mpesa:          provider,
 		bankCollection: bankCollection,
 	}
+}
+
+func NewWithEmailProvider(
+	backend Backend,
+	jwtSecret string,
+	tokenLifetime time.Duration,
+	provider MpesaProvider,
+	bankCollection config.BankCollectionConfig,
+	emailSender interface {
+		SendWelcome(context.Context, string, string) error
+	},
+) *Server {
+	server := NewWithPaymentConfig(backend, jwtSecret, tokenLifetime, provider, bankCollection)
+	server.email = emailSender
+	return server
 }
 
 func defaultBankCollectionConfig() config.BankCollectionConfig {
@@ -802,6 +821,13 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "Unable to complete registration. Please try again or contact support.")
 		}
 		return
+	}
+	if s.email != nil {
+		emailCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		if err := s.email.SendWelcome(emailCtx, user.Email, user.FullName); err != nil {
+			log.Printf("welcome email delivery failed: %v", err)
+		}
+		cancel()
 	}
 	data := map[string]any{
 		"success": true, "message": "User registered successfully",
