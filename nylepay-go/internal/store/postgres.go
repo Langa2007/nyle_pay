@@ -588,6 +588,105 @@ WHERE id = $3 AND COALESCE(kyc_status, 'NONE') <> 'VERIFIED'`, provider, referen
 	return ErrNotFound
 }
 
+func (p *Postgres) ProcessKYCResult(ctx context.Context, reference string, verified bool) error {
+	reference = strings.TrimSpace(reference)
+	if reference == "" {
+		return errors.New("KYC job reference is required")
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var userID int64
+	var accountNumber string
+	err = tx.QueryRowContext(ctx, `
+SELECT id, COALESCE(account_number, '')
+FROM users
+WHERE kyc_reference = $1
+LIMIT 1
+FOR UPDATE`, reference).Scan(&userID, &accountNumber)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	if !verified {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE users
+SET kyc_status = 'REJECTED',
+    kyc_provider = 'SMILE_IDENTITY',
+    kyc_verified_at = NULL
+WHERE id = $1`, userID); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+
+	if accountNumber != "" {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE users
+SET kyc_status = 'VERIFIED',
+    kyc_provider = 'SMILE_IDENTITY',
+    kyc_verified_at = COALESCE(kyc_verified_at, CURRENT_TIMESTAMP)
+WHERE id = $1`, userID); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+
+	for attempt := 0; attempt < 10; attempt++ {
+		candidate, err := newAccountNumber()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `SAVEPOINT kyc_account_number`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE users
+SET account_number = $1,
+    kyc_status = 'VERIFIED',
+    kyc_provider = 'SMILE_IDENTITY',
+    kyc_verified_at = COALESCE(kyc_verified_at, CURRENT_TIMESTAMP)
+WHERE id = $2`, candidate, userID); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				if _, rollbackErr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT kyc_account_number`); rollbackErr != nil {
+					return rollbackErr
+				}
+				if _, releaseErr := tx.ExecContext(ctx, `RELEASE SAVEPOINT kyc_account_number`); releaseErr != nil {
+					return releaseErr
+				}
+				continue
+			}
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT kyc_account_number`); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	return errors.New("failed to generate a unique account number")
+}
+
+func newAccountNumber() (string, error) {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	var entropy [8]byte
+	if _, err := rand.Read(entropy[:]); err != nil {
+		return "", fmt.Errorf("generate account number: %w", err)
+	}
+	accountNumber := make([]byte, 11)
+	copy(accountNumber, "NPY")
+	for index, value := range entropy {
+		accountNumber[index+3] = alphabet[value&31]
+	}
+	return string(accountNumber), nil
+}
+
 func (p *Postgres) UserByEmail(ctx context.Context, email string) (models.User, error) {
 	return scanUser(p.db.QueryRowContext(ctx, `
 SELECT `+userColumns+`

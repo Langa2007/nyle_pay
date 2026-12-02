@@ -2,6 +2,8 @@ package identity
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nyle/nylepay/internal/config"
 )
@@ -95,5 +98,31 @@ func TestSmileClientDoesNotFollowProviderRedirects(t *testing.T) {
 	_, err := client.Submit(context.Background(), 1, "PASSPORT", "P123", "KE", "")
 	if err == nil || redirectTargetCalled.Load() {
 		t.Fatalf("provider redirect was followed: err=%v targetCalled=%t", err, redirectTargetCalled.Load())
+	}
+}
+
+func TestSmileClientVerifiesWebhookSignatureAndTimestamp(t *testing.T) {
+	const partnerID, apiKey = "partner-test", "api-key-test"
+	client := NewSmileClient(config.SmileIdentityConfig{
+		PartnerID: partnerID, APIKey: apiKey, LiveMode: true,
+	}, nil)
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	mac := hmac.New(sha256.New, []byte(apiKey))
+	_, _ = mac.Write([]byte(timestamp + partnerID + "sid_request"))
+	signature := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+
+	if !client.VerifyWebhook(timestamp, signature) {
+		t.Fatal("valid Smile Identity webhook signature was rejected")
+	}
+	if client.VerifyWebhook(timestamp, signature+"tampered") {
+		t.Fatal("tampered Smile Identity webhook signature was accepted")
+	}
+
+	staleTimestamp := time.Now().Add(-6 * time.Minute).UTC().Format(time.RFC3339)
+	mac = hmac.New(sha256.New, []byte(apiKey))
+	_, _ = mac.Write([]byte(staleTimestamp + partnerID + "sid_request"))
+	staleSignature := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	if client.VerifyWebhook(staleTimestamp, staleSignature) {
+		t.Fatal("stale Smile Identity webhook was accepted")
 	}
 }

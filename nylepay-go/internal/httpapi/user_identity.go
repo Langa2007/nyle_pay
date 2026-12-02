@@ -83,33 +83,58 @@ func (s *Server) verifyIdentity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.submitIdentity(w, r, userID, submission, false)
+}
+
+func (s *Server) submitIdentity(
+	w http.ResponseWriter,
+	r *http.Request,
+	userID int64,
+	submission identitySubmission,
+	rawResponse bool,
+) {
+	writeFailure := func(status int, message string) {
+		if rawResponse {
+			writeJSON(w, status, map[string]string{"error": message})
+			return
+		}
+		writeError(w, status, message)
+	}
+	writeSuccess := func(message string, data map[string]any) {
+		if rawResponse {
+			writeJSON(w, http.StatusOK, data)
+			return
+		}
+		writeJSON(w, http.StatusOK, dto.Ok(message, data))
+	}
+
 	user, err := s.backend.UserByID(r.Context(), userID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "User not found")
+		writeFailure(http.StatusBadRequest, "User not found")
 		return
 	}
 	if strings.EqualFold(user.KycStatus, "VERIFIED") {
-		writeJSON(w, http.StatusOK, dto.Ok("Identity already verified", map[string]any{
+		writeSuccess("Identity already verified", map[string]any{
 			"status":    "ALREADY_VERIFIED",
 			"kycStatus": "VERIFIED",
-		}))
+		})
 		return
 	}
 	if strings.EqualFold(user.KycStatus, "PENDING") && user.KycReference != "" {
-		writeJSON(w, http.StatusOK, dto.Ok("Identity verification is already processing", map[string]any{
+		writeSuccess("Identity verification is already processing", map[string]any{
 			"status":       "PENDING",
 			"jobReference": user.KycReference,
 			"message":      "KYC submitted. You will be notified once verification is complete.",
-		}))
+		})
 		return
 	}
 	if s.identityProvider == nil {
-		writeError(w, http.StatusServiceUnavailable, "Identity verification is not configured")
+		writeFailure(http.StatusServiceUnavailable, "Identity verification is not configured")
 		return
 	}
 	backendStore, ok := s.backend.(identitySubmissionBackend)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "Identity verification storage is not configured")
+		writeFailure(http.StatusServiceUnavailable, "Identity verification storage is not configured")
 		return
 	}
 	jobReference, err := s.identityProvider.Submit(
@@ -118,42 +143,42 @@ func (s *Server) verifyIdentity(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		if errors.Is(err, identity.ErrSmileDisabled) || errors.Is(err, identity.ErrSmileNotConfigured) {
-			writeError(w, http.StatusServiceUnavailable, "Identity verification is not configured")
+			writeFailure(http.StatusServiceUnavailable, "Identity verification is not configured")
 			return
 		}
 		log.Printf("identity verification submission failed for user %d: %v", userID, err)
-		writeError(w, http.StatusBadGateway, "Identity verification provider could not process the request")
+		writeFailure(http.StatusBadGateway, "Identity verification provider could not process the request")
 		return
 	}
 	jobReference = strings.TrimSpace(jobReference)
 	if jobReference == "" {
-		writeError(w, http.StatusBadGateway, "Identity verification provider returned an invalid response")
+		writeFailure(http.StatusBadGateway, "Identity verification provider returned an invalid response")
 		return
 	}
 	if err := backendStore.SaveKYCSubmission(r.Context(), userID, "SMILE_IDENTITY", jobReference); err != nil {
 		if errors.Is(err, store.ErrKYCAlreadyVerified) {
-			writeJSON(w, http.StatusOK, dto.Ok("Identity already verified", map[string]any{
+			writeSuccess("Identity already verified", map[string]any{
 				"status":    "ALREADY_VERIFIED",
 				"kycStatus": "VERIFIED",
-			}))
+			})
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusBadRequest, "User not found")
+			writeFailure(http.StatusBadRequest, "User not found")
 			return
 		}
 		log.Printf("identity verification status could not be saved for user %d: %v", userID, err)
-		writeError(w, http.StatusInternalServerError, "Unable to save identity verification status")
+		writeFailure(http.StatusInternalServerError, "Unable to save identity verification status")
 		return
 	}
-	writeJSON(w, http.StatusOK, dto.Ok(
+	writeSuccess(
 		"Identity verification submitted for processing",
 		map[string]any{
 			"status":       "PENDING",
 			"jobReference": jobReference,
 			"message":      "KYC submitted. You will be notified once verification is complete.",
 		},
-	))
+	)
 }
 
 func readIdentitySubmission(w http.ResponseWriter, r *http.Request) (identitySubmission, error) {

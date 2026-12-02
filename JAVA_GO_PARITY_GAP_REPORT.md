@@ -9,10 +9,10 @@
 At the time of this comparison:
 
 - Java registers **110 method-level controller routes** across 20 controllers.
-- Go registers **39 `/api/...` routes** (plus `GET /healthz`).
-- Matching by HTTP method and route pattern, **71 Java API routes remain absent from Go**.
+- Go registers **42 `/api/...` routes** (plus `GET /healthz`).
+- Matching by HTTP method and route pattern, **68 Java API routes remain absent from Go**.
 - One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
-- Route matching alone does not establish request/response or business-rule parity for the 23 other matching routes.
+- Route matching alone does not establish request/response or business-rule parity for the 26 other matching routes.
 
 The Java Airtel Money and PesaLink route adapters contain sandbox behavior and explicitly do not provide a live adapter when live mode is enabled. Their existence in Java should not be treated as proof that production provider behavior is already complete.
 
@@ -42,7 +42,7 @@ Implemented with durable, expiring, one-time challenges; authenticated ownership
 | POST | `/api/users/{userId}/verify-identity` | Done |
 | POST | `/api/wallet/create-crypto/{userId}` | Done |
 
-Both wallet routes create the same idempotent EVM custody wallet across Ethereum, Polygon, Arbitrum, and Base; private keys are encrypted with `SECURITY_ENCRYPTION_KEY` and never returned. Identity submission sends the document to Smile Identity only when its live integration is enabled, stores the provider job reference/status (not the document number), and does not auto-approve when provider credentials or live mode are unavailable. The separate KYC status/webhook and AML workflows remain outstanding.
+Both wallet routes create the same idempotent EVM custody wallet across Ethereum, Polygon, Arbitrum, and Base; private keys are encrypted with `SECURITY_ENCRYPTION_KEY` and never returned. Identity submission sends the document to Smile Identity only when its live integration is enabled, stores the provider job reference/status (not the document number), and does not auto-approve when provider credentials or live mode are unavailable. AML transaction screening remains outstanding.
 
 ### Business access — DONE (3/3 routes)
 
@@ -54,17 +54,19 @@ Both wallet routes create the same idempotent EVM custody wallet across Ethereum
 
 Sandbox and production secret keys are encrypted at rest with `SECURITY_ENCRYPTION_KEY`; sandbox credentials are revealed for the developer workspace, while production secrets are returned only when first generated or when upgrading a sandbox workspace. The separate `/api/v1/merchant/*` API operations remain outstanding, so business credentials are not yet usable for Go merchant charges, transfers, or balances.
 
+### KYC — DONE (3/3 routes)
+
+| Method | Java route | Go status |
+|---|---|---|
+| GET | `/api/kyc/status` | Done |
+| POST | `/api/kyc/submit` | Done |
+| POST | `/api/kyc/webhook` | Done |
+
+KYC submission reuses the Smile Identity integration and Java request fields; identity documents are not echoed or logged. The callback validates Smile ID's signed timestamp and freshness window before applying a result, and successful verification assigns an account number. Go does not auto-approve submissions when the provider is disabled. The displayed unverified monthly limit is not yet enforced by transaction routes; `canTransact` and AML screening remain gaps.
+
 ## Remaining missing API routes
 
 `{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
-
-### KYC — 3
-
-| Method | Java route |
-|---|---|
-| GET | `/api/kyc/status` |
-| POST | `/api/kyc/submit` |
-| POST | `/api/kyc/webhook` |
 
 ### Administration and compliance — 16
 
@@ -189,7 +191,7 @@ Sandbox and production secret keys are encrypted at rest with `SECURITY_ENCRYPTI
 |---|---|
 | GET | `/api/sandbox/health` |
 
-**Total remaining absent routes: 71.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
+**Total remaining absent routes: 68.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
 
 ## Partial route behavior
 
@@ -197,7 +199,7 @@ Sandbox and production secret keys are encrypted at rest with `SECURITY_ENCRYPTI
 
 The Go route invokes the M-Pesa withdrawal handler. It does not implement the broader Java payment-controller withdrawal behavior across the other supported methods/rails. Treat this API as **partial**, not as Java-equivalent.
 
-The other 23 overlapping method/path pairs are only route-level matches. Their behavioral parity (validation, response shape, state changes, provider behavior, and error handling) still needs endpoint-by-endpoint verification before Java can be removed.
+The other 26 overlapping method/path pairs are only route-level matches. Their behavioral parity (validation, response shape, state changes, provider behavior, and error handling) still needs endpoint-by-endpoint verification before Java can be removed.
 
 ## Missing or incomplete service functions
 
@@ -206,8 +208,8 @@ The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP,
 ### Authentication, identity, and email
 
 - **OTP/2FA (`OtpService`)**: request, verification, enable/disable, rate limits, and login challenge are implemented. Java's `requiresOtp` helper has no callers in Java controllers, so it has no separate route behavior to port.
-- **Account recovery and verification**: business-access request/confirmation, password reset, M-Pesa verification, and the Smile Identity submission route are implemented. KYC status/webhook processing and AML workflows remain absent.
-- **KYC/AML (`KycService`, `AmlScreeningService`)**: user identity submission to Smile Identity is implemented; `processKycWebhook`, `getKycStatus`, `canTransact`, and `screenTransaction`, including risk decisions, remain missing.
+- **Account recovery and verification**: business-access request/confirmation, password reset, M-Pesa verification, and Smile Identity submission are implemented. KYC result processing is implemented; AML workflows remain absent.
+- **KYC/AML (`KycService`, `AmlScreeningService`)**: Smile Identity submission, `processKycWebhook`, and `getKycStatus` are implemented. The `canTransact` monthly-limit enforcement and `screenTransaction` AML risk decisions remain missing.
 - **Email notifications (`EmailService`)**: transaction notifications remain absent. Go Resend now handles registration welcome email, business-access verification, password reset, and security codes.
 
 ### Routing, FX, and banking
@@ -259,13 +261,13 @@ This accounts for all **42 Java service-layer source files**. "Core counterpart"
 | `services/card` | `CardPaymentService`, `PaystackCardService`, `StripeCardService` | No equivalent card service package |
 | `services/cex` | `BinanceProviderImpl`, `BybitApiClient`, `BybitProviderImpl`, `CexRoutingService`, `ICexProvider` | No equivalent CEX service/provider package |
 | `services/chain` | `ChainConfig`, `OnChainDepositService`, `OnChainWithdrawalService` | No equivalent chain service package |
-| `services/kyc` | `AmlScreeningService`, `KycService` | Partial: Smile Identity submission is implemented; KYC status/webhook processing and AML screening remain missing |
+| `services/kyc` | `AmlScreeningService`, `KycService` | Partial: KYC submit/status/webhook routes are implemented; monthly-limit enforcement and AML screening remain missing |
 | `services/merchant` | `MerchantService`, `RefundService`, `SettlementService`, `WebhookDeliveryService` | No equivalent merchant service package |
 | `services/providers` | `FlutterwaveService` | No equivalent provider client/service |
 
 ## Persistence gaps
 
-Go's `internal/models` contains structs for the Java domain entities, but `internal/store/postgres.go` currently creates only these tables:
+Go's `internal/store/postgres.go` creates these tables:
 
 - `users`
 - `auth_challenges`
@@ -273,6 +275,7 @@ Go's `internal/models` contains structs for the Java domain entities, but `inter
 - `wallet_balances`
 - `crypto_wallets`
 - `transactions`
+- `merchants` (business workspace and registration fields)
 
 The following Java entity/repository-backed data has no corresponding Go table/repository implementation:
 
@@ -284,7 +287,6 @@ The following Java entity/repository-backed data has no corresponding Go table/r
 - `user_exchange_keys`
 - `checkout_sessions`
 - `webhook_delivery_logs`
-- `merchants`
 
 The Go `users` struct also declares fields not present in the Go `users` table schema (including email-verification tokens/expiry, OTP secret, and legal-hold fields). Their struct definitions do not make those flows persist or work.
 
@@ -292,12 +294,12 @@ The Go `users` struct also declares fields not present in the Go `users` table s
 
 - **Rate limiting**: Go enforces per-user/per-purpose challenge rate limits in PostgreSQL. Java's broader `RateLimitFilter` behavior remains unimplemented; Redis configuration alone is not rate limiting.
 - **Merchant authentication and authorization**: Java has `MerchantAuthFilter` and role-sensitive administrative/merchant operations; the corresponding merchant API and authorization flows are absent.
-- **Sensitive-data encryption**: crypto-wallet private keys are encrypted at rest with `SECURITY_ENCRYPTION_KEY`; exchange-key and merchant-secret encryption lifecycles remain absent.
+- **Sensitive-data encryption**: crypto-wallet private keys and merchant API secrets are encrypted at rest with `SECURITY_ENCRYPTION_KEY`; exchange-key encryption remains absent.
 - **Operational administration**: Java has admin initialization, API documentation configuration, and broader exception/security configuration. Only the portions explicitly covered by Go routes and middleware should be considered ported; the missing admin flows above remain gaps.
 
 ## Java deletion decision
 
-This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 71 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
+This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 68 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
 
 ## Source basis
 

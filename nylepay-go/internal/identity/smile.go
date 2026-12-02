@@ -3,6 +3,9 @@ package identity
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,6 +27,10 @@ var (
 
 type SmileSubmitter interface {
 	Submit(context.Context, int64, string, string, string, string) (string, error)
+}
+
+type SmileWebhookVerifier interface {
+	VerifyWebhook(timestamp, signature string) bool
 }
 
 type SmileClient struct {
@@ -112,4 +119,18 @@ func (c *SmileClient) Submit(
 		return "", errors.New("identity provider response did not include a job reference")
 	}
 	return jobReference, nil
+}
+
+func (c *SmileClient) VerifyWebhook(timestamp, signature string) bool {
+	if c.config.PartnerID == "" || c.config.APIKey == "" || timestamp == "" || signature == "" {
+		return false
+	}
+	sentAt, err := time.Parse(time.RFC3339Nano, timestamp)
+	if err != nil || time.Since(sentAt) > 5*time.Minute || time.Until(sentAt) > 5*time.Minute {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(c.config.APIKey))
+	_, _ = mac.Write([]byte(timestamp + c.config.PartnerID + "sid_request"))
+	expected := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(signature)) == 1
 }

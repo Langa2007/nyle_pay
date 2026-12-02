@@ -48,6 +48,7 @@ type fakeBackend struct {
 	cryptoWalletEncryptedKey  string
 	kycProvider               string
 	kycReference              string
+	kycResultCalls            int
 	merchant                  models.Merchant
 	merchantExists            bool
 	workspaceCalls            int
@@ -88,14 +89,15 @@ type fakeSecurityMailer struct {
 }
 
 type fakeIdentityProvider struct {
-	calls          int
-	userID         int64
-	documentType   string
-	documentNumber string
-	country        string
-	selfie         string
-	jobReference   string
-	err            error
+	calls           int
+	userID          int64
+	documentType    string
+	documentNumber  string
+	country         string
+	selfie          string
+	jobReference    string
+	err             error
+	webhookVerified bool
 }
 
 func (f *fakeIdentityProvider) Submit(
@@ -107,6 +109,10 @@ func (f *fakeIdentityProvider) Submit(
 	f.userID, f.documentType, f.documentNumber = userID, documentType, documentNumber
 	f.country, f.selfie = country, selfie
 	return f.jobReference, f.err
+}
+
+func (f *fakeIdentityProvider) VerifyWebhook(_, _ string) bool {
+	return f.webhookVerified
 }
 
 func (f *fakeSecurityMailer) SendWelcome(context.Context, string, string) error {
@@ -182,6 +188,26 @@ func (f *fakeBackend) SaveKYCSubmission(
 	f.user.KycStatus = "PENDING"
 	f.user.KycProvider = provider
 	f.user.KycReference = reference
+	return nil
+}
+
+func (f *fakeBackend) ProcessKYCResult(_ context.Context, reference string, verified bool) error {
+	f.kycResultCalls++
+	if reference != f.user.KycReference {
+		return store.ErrNotFound
+	}
+	f.user.KycProvider = "SMILE_IDENTITY"
+	if verified {
+		f.user.KycStatus = "VERIFIED"
+		verifiedAt := time.Now()
+		f.user.KycVerifiedAt = &verifiedAt
+		if f.user.AccountNumber == "" {
+			f.user.AccountNumber = "NPYABCDEFGH"
+		}
+	} else {
+		f.user.KycStatus = "REJECTED"
+		f.user.KycVerifiedAt = nil
+	}
 	return nil
 }
 
@@ -1747,6 +1773,112 @@ func TestVerifiedIdentityIsNotResubmitted(t *testing.T) {
 	if response.Code != http.StatusOK || provider.calls != 0 ||
 		!strings.Contains(response.Body.String(), "ALREADY_VERIFIED") {
 		t.Fatalf("verified user was resubmitted: %d calls=%d %s", response.Code, provider.calls, response.Body)
+	}
+}
+
+func TestKYCStatusReturnsAuthenticatedUserStatusAndLimit(t *testing.T) {
+	backend := &fakeBackend{user: models.User{
+		ID: 1, Email: "ada@example.com", Role: "USER", KycStatus: "VERIFIED",
+		KycProvider: "SMILE_IDENTITY",
+	}}
+	server, token := businessServerWithToken(t, backend, "")
+	response := businessRequest(server, token, http.MethodGet, "/api/kyc/status", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("KYC status failed: %d %s", response.Code, response.Body)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &data); err != nil {
+		t.Fatal(err)
+	}
+	if data["kycStatus"] != "VERIFIED" || data["kycProvider"] != "SMILE_IDENTITY" ||
+		data["verifiedAt"] != "" || data["monthlyLimit"] != float64(70000) {
+		t.Fatalf("unexpected KYC status response: %#v", data)
+	}
+	if _, wrapped := data["success"]; wrapped {
+		t.Fatalf("KYC status did not preserve the Java response shape: %#v", data)
+	}
+}
+
+func TestKYCSubmitUsesJavaRequestFieldsAndDoesNotEchoDocumentNumber(t *testing.T) {
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	provider := &fakeIdentityProvider{jobReference: "smile-kyc-123"}
+	server, token := businessServerWithToken(t, backend, "")
+	server.identityProvider = provider
+	body := `{"idType":"NATIONAL_ID","idNumber":"PRIVATE-ID-1234","country":"ke"}`
+	response := businessRequest(server, token, http.MethodPost, "/api/kyc/submit", body)
+	if response.Code != http.StatusOK {
+		t.Fatalf("KYC submission failed: %d %s", response.Code, response.Body)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &data); err != nil {
+		t.Fatal(err)
+	}
+	if data["status"] != "PENDING" || data["jobReference"] != "smile-kyc-123" ||
+		provider.calls != 1 || provider.documentType != "NATIONAL_ID" ||
+		provider.documentNumber != "PRIVATE-ID-1234" || provider.country != "KE" {
+		t.Fatalf("KYC request was not normalized or submitted: data=%#v provider=%+v", data, provider)
+	}
+	if backend.kycProvider != "SMILE_IDENTITY" || backend.kycReference != "smile-kyc-123" ||
+		backend.user.KycStatus != "PENDING" {
+		t.Fatalf("KYC job was not persisted: %+v", backend.user)
+	}
+	if strings.Contains(response.Body.String(), "PRIVATE-ID-1234") {
+		t.Fatalf("KYC response exposed document data: %s", response.Body)
+	}
+}
+
+func TestKYCWebhookRequiresSignatureAndUpdatesVerificationResult(t *testing.T) {
+	backend := &fakeBackend{user: models.User{
+		ID: 1, Email: "ada@example.com", Role: "USER", KycStatus: "PENDING",
+		KycProvider: "SMILE_IDENTITY", KycReference: "smile-hook-123",
+	}}
+	provider := &fakeIdentityProvider{}
+	server, _ := businessServerWithToken(t, backend, "")
+	server.identityProvider = provider
+	body := `{"SmileJobID":"smile-hook-123","ResultCode":"0810","id_number":"PRIVATE-ID-1234"}`
+	request := httptest.NewRequest(http.MethodPost, "/api/kyc/webhook", strings.NewReader(body))
+	request.Header.Set("Response-Timestamp", "2026-04-22T12:00:00Z")
+	request.Header.Set("Response-Signature", "test-signature")
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized || backend.kycResultCalls != 0 {
+		t.Fatalf("unsigned KYC result was accepted: %d calls=%d %s", response.Code, backend.kycResultCalls, response.Body)
+	}
+
+	provider.webhookVerified = true
+	request = httptest.NewRequest(http.MethodPost, "/api/kyc/webhook", strings.NewReader(body))
+	request.Header.Set("Response-Timestamp", "2026-04-22T12:00:00Z")
+	request.Header.Set("Response-Signature", "test-signature")
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Body.String() != "OK" ||
+		backend.kycResultCalls != 1 || backend.user.KycStatus != "VERIFIED" ||
+		backend.user.AccountNumber == "" {
+		t.Fatalf("valid KYC result was not processed: %d calls=%d user=%+v body=%s",
+			response.Code, backend.kycResultCalls, backend.user, response.Body)
+	}
+	if strings.Contains(response.Body.String(), "PRIVATE-ID-1234") {
+		t.Fatal("KYC webhook response exposed identity data")
+	}
+}
+
+func TestKYCWebhookRejectsUnknownJobReference(t *testing.T) {
+	backend := &fakeBackend{user: models.User{
+		ID: 1, Email: "ada@example.com", Role: "USER", KycStatus: "PENDING",
+		KycReference: "another-job",
+	}}
+	provider := &fakeIdentityProvider{webhookVerified: true}
+	server, _ := businessServerWithToken(t, backend, "")
+	server.identityProvider = provider
+	request := httptest.NewRequest(http.MethodPost, "/api/kyc/webhook",
+		strings.NewReader(`{"SmileJobID":"unknown-job","ResultCode":"0810"}`))
+	request.Header.Set("Response-Timestamp", "2026-04-22T12:00:00Z")
+	request.Header.Set("Response-Signature", "test-signature")
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound || backend.kycResultCalls != 1 {
+		t.Fatalf("unknown KYC result was not rejected: %d calls=%d %s",
+			response.Code, backend.kycResultCalls, response.Body)
 	}
 }
 

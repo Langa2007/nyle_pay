@@ -99,6 +99,10 @@ type identitySubmissionBackend interface {
 	SaveKYCSubmission(context.Context, int64, string, string) error
 }
 
+type kycWebhookBackend interface {
+	ProcessKYCResult(context.Context, string, bool) error
+}
+
 type businessAccessBackend interface {
 	GetOrCreateSandboxWorkspace(context.Context, int64, string, string, string, string) (models.Merchant, error)
 	RegisterBusiness(context.Context, int64, store.BusinessRegistrationInput) (models.Merchant, bool, error)
@@ -257,6 +261,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/users/{id}/profile", s.updateProfile)
 	mux.HandleFunc("POST /api/users/{id}/crypto-wallet", s.createCryptoWallet)
 	mux.HandleFunc("POST /api/users/{id}/verify-identity", s.verifyIdentity)
+	mux.HandleFunc("GET /api/kyc/status", s.kycStatus)
+	mux.HandleFunc("POST /api/kyc/submit", s.submitKYC)
+	mux.HandleFunc("POST /api/kyc/webhook", s.kycWebhook)
 	mux.HandleFunc("GET /api/users/{id}/balance", s.balances)
 	mux.HandleFunc("GET /api/users/{id}/balance/{currency}", s.balance)
 	mux.HandleFunc("POST /api/users/{id}/transfer", s.transfer)
@@ -287,6 +294,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			r.URL.Path == "/api/auth/business-access/confirm" ||
 			r.URL.Path == "/api/auth/forgot-password" ||
 			r.URL.Path == "/api/auth/reset-password" ||
+			r.URL.Path == "/api/kyc/webhook" ||
 			(r.URL.Path == "/api/auth/otp/verify" && strings.EqualFold(r.URL.Query().Get("purpose"), "LOGIN")) ||
 			r.URL.Path == "/api/payments/webhook/mpesa" ||
 			r.URL.Path == "/api/payments/webhook/mpesa/result" ||
