@@ -28,6 +28,8 @@ type KeyRepository interface {
 type exchangeProvider interface {
 	VerifyConnection(context.Context, string, string) error
 	FetchBalances(context.Context, string, string) (map[string]decimal.Decimal, error)
+	SellToFiat(context.Context, string, decimal.Decimal, string, string, string) (map[string]any, error)
+	WithdrawOnChain(context.Context, string, decimal.Decimal, string, string, string, string) (map[string]any, error)
 }
 
 type Service struct {
@@ -125,4 +127,97 @@ func (s *Service) AggregatedBalances(ctx context.Context, userID int64) (map[str
 		}
 	}
 	return totals, nil
+}
+
+func (s *Service) SellToFiat(
+	ctx context.Context,
+	userID int64,
+	exchange, asset string,
+	amount decimal.Decimal,
+	targetFiat string,
+) (map[string]any, error) {
+	provider, apiKey, apiSecret, err := s.providerCredentials(ctx, userID, exchange)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(apiKey)
+	defer clear(apiSecret)
+	asset = strings.ToUpper(strings.TrimSpace(asset))
+	targetFiat = strings.ToUpper(strings.TrimSpace(targetFiat))
+	if amount.Sign() <= 0 || asset == "" || (targetFiat != "KES" && targetFiat != "USD" && targetFiat != "USDT") {
+		return nil, errors.New("positive amount, asset, and supported fiat are required")
+	}
+	return provider.SellToFiat(ctx, asset, amount, targetFiat, string(apiKey), string(apiSecret))
+}
+
+func (s *Service) WithdrawOnChain(
+	ctx context.Context,
+	userID int64,
+	exchange, asset string,
+	amount decimal.Decimal,
+	destination, network string,
+) (map[string]any, error) {
+	provider, apiKey, apiSecret, err := s.providerCredentials(ctx, userID, exchange)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(apiKey)
+	defer clear(apiSecret)
+	asset = strings.ToUpper(strings.TrimSpace(asset))
+	destination = strings.TrimSpace(destination)
+	network = strings.ToUpper(strings.TrimSpace(network))
+	if amount.Sign() <= 0 || asset == "" || destination == "" || network == "" {
+		return nil, errors.New("positive amount, asset, destination, and network are required")
+	}
+	return provider.WithdrawOnChain(
+		ctx, asset, amount, destination, network, string(apiKey), string(apiSecret),
+	)
+}
+
+func (s *Service) ExternalWithdraw(
+	ctx context.Context,
+	userID int64,
+	exchange, asset string,
+	amount decimal.Decimal,
+	destination string,
+) (map[string]any, error) {
+	return s.WithdrawOnChain(ctx, userID, exchange, asset, amount, destination, "ETH")
+}
+
+func (s *Service) providerCredentials(
+	ctx context.Context,
+	userID int64,
+	exchange string,
+) (exchangeProvider, []byte, []byte, error) {
+	if !s.liveMode || s.repository == nil || len([]byte(s.encryptionKey)) < 32 {
+		return nil, nil, nil, ErrUnavailable
+	}
+	if userID <= 0 {
+		return nil, nil, nil, errors.New("valid user ID is required")
+	}
+	exchange = strings.ToUpper(strings.TrimSpace(exchange))
+	provider, ok := s.providers[exchange]
+	if !ok {
+		return nil, nil, nil, ErrUnsupported
+	}
+	keys, err := s.repository.ExchangeKeys(ctx, userID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, key := range keys {
+		if !strings.EqualFold(key.ExchangeName, exchange) {
+			continue
+		}
+		apiKey, err := secretstore.DecryptAESGCM(s.encryptionKey, key.EncryptedAPIKey)
+		if err != nil {
+			return nil, nil, nil, errors.New("stored exchange API key could not be decrypted")
+		}
+		apiSecret, err := secretstore.DecryptAESGCM(s.encryptionKey, key.EncryptedAPISecret)
+		if err != nil {
+			clear(apiKey)
+			return nil, nil, nil, errors.New("stored exchange API secret could not be decrypted")
+		}
+		return provider, apiKey, apiSecret, nil
+	}
+	return nil, nil, nil, store.ErrNotFound
 }

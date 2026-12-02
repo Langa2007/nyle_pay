@@ -9,8 +9,8 @@
 At the time of this comparison:
 
 - Java registers **110 method-level controller routes** across 20 controllers.
-- Go registers **96 `/api/...` routes** (plus `GET /healthz` and hosted checkout routes).
-- Matching by HTTP method and route pattern, **10 Java routes remain absent from Go**.
+- Go registers **99 `/api/...` routes** (plus `GET /healthz` and hosted checkout routes).
+- Matching by HTTP method and route pattern, **7 Java routes remain absent from Go**.
 - One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
 - Route matching alone does not establish request/response or business-rule parity for other matching routes.
 
@@ -171,17 +171,19 @@ Initiation and Paystack verification require JWT authentication. Paystack HMAC-S
 
 These routes use authenticated user ownership, HMAC-verified and idempotent deposits, confirmation checks against configured EVM RPCs, transactional balance reservations/refunds, and Binance execution disabled unless `CRYPTO_LIVE_MODE=true`. Swap settlement uses provider-reported fills and returns unspent reserved input. CEX withdrawals require verified KYC, but monthly limits, AML/fraud checks, and audit logging are not implemented. On-chain withdrawals remain `PROCESSING` until an external finality/reconciliation workflow is added. Ethereum token contracts are configured in code; Polygon, Arbitrum, and Base token withdrawals require verified contract addresses in configuration. No live exchange order or blockchain transaction was submitted during validation.
 
+### Centralized exchanges — ROUTES IMPLEMENTED (3/3; M-Pesa withdrawal disabled)
+
+| Method | Java route | Go status |
+|---|---|---|
+| POST | `/api/cex/link` | Done |
+| GET | `/api/cex/balances` | Done |
+| POST | `/api/cex/withdraw` | Registered; returns 503 by explicit choice |
+
+Linking and aggregated balances use authenticated ownership, Binance/Bybit signed requests, and AES-GCM encrypted per-user API credentials. Linked-account sell-to-fiat and on-chain withdrawal provider operations require `CEX_LIVE_MODE=true`; no real exchange requests were made during implementation. CEX-to-M-Pesa remains disabled because Java's flow does not complete the M-Pesa payout.
+
 ## Remaining missing API routes
 
 `{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
-
-### Centralized exchanges — 3
-
-| Method | Java route |
-|---|---|
-| POST | `/api/cex/link` |
-| GET | `/api/cex/balances` |
-| POST | `/api/cex/withdraw` |
 
 ### Exchange — 2
 
@@ -205,7 +207,7 @@ These routes use authenticated user ownership, HMAC-verified and idempotent depo
 |---|---|
 | GET | `/api/sandbox/health` |
 
-**Total remaining absent routes: 10.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
+**Total remaining absent routes: 7.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
 
 ## Partial route behavior
 
@@ -213,7 +215,7 @@ These routes use authenticated user ownership, HMAC-verified and idempotent depo
 
 The Go route invokes the M-Pesa withdrawal handler. It does not implement the broader Java payment-controller withdrawal behavior across the other supported methods/rails. Treat this API as **partial**, not as Java-equivalent.
 
-The other 99 overlapping method/path pairs are only route-level matches. Their behavioral parity (validation, response shape, state changes, provider behavior, and error handling) still needs endpoint-by-endpoint verification before Java can be removed.
+Overlapping method/path matches are only route-level matches. Their behavioral parity (validation, response shape, state changes, provider behavior, and error handling) still needs endpoint-by-endpoint verification before Java can be removed.
 
 ## Missing or incomplete service functions
 
@@ -240,7 +242,7 @@ The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP,
 
 - **Card processing**: Paystack/Stripe initiation, Paystack verification, signed webhooks, and idempotent wallet credits are implemented. Provider refund methods (`PaystackCardService.refund`, `StripeCardService.refund`) remain absent; saved-card persistence also remains absent.
 - **Crypto exchange (`CryptoExchangeService`)**: Go now provides equivalents for `processIncomingDeposit`, `getOrCreateDepositAddress`, `withdrawToExternal`, `getExchangeRate`, and `swapCrypto` through the crypto HTTP handlers, store, and Binance client. Live execution is opt-in. AML/fraud screening and audit events remain absent.
-- **CEX integrations**: Binance/Bybit live-mode `verifyConnection`, `fetchBalances`, encrypted credential persistence, `CexRoutingService.linkAccount`, and `getAggregatedBalances` are implemented. Binance `placeMarketOrder` and external withdrawal are now implemented behind `CRYPTO_LIVE_MODE`; `sellToFiat`, `withdrawOnChain`, and `autoRouteToMpesa` remain absent. CEX-to-M-Pesa remains intentionally disabled per user choice.
+- **CEX integrations**: Binance/Bybit `verifyConnection`, `fetchBalances`, encrypted credential persistence, `linkAccount`, and `getAggregatedBalances` are implemented. Linked-account `sellToFiat`, `withdrawOnChain`, and legacy `externalWithdraw` operations are implemented behind `CEX_LIVE_MODE`; `autoRouteToMpesa` remains intentionally disabled per user choice. Separate NylePay crypto trading/withdrawal uses `CRYPTO_LIVE_MODE`.
 - **On-chain operations (`OnChainDepositService`, `OnChainWithdrawalService`)**: Go now verifies deposit webhook HMACs, records/idempotently credits confirmed deposits, creates custody addresses, reserves and dispatches withdrawals, and checks RPC confirmations. Withdrawal finality callbacks/reconciliation remain absent; records can remain `PROCESSING`.
 - **Expanded M-Pesa service operations**: `registerURLs`, `simulateC2B`, `getAccountBalance`, `validateCallback`, `extractTransactionDetails`, and `extractDisbursementDetails` are not exposed by Go routes. Local Till, Paybill, and Pochi payment routes are implemented.
 
@@ -275,7 +277,7 @@ This accounts for all **42 Java service-layer source files**. "Core counterpart"
 | Core services | `TransactionService`, `UserService`, `WalletService` | Partial: basic transaction, user, balance, transfer, conversion, reversal-request, callback settlement, and encrypted EVM wallet paths exist; transfer fee/receipt parity and other workflows listed in this report remain missing |
 | `services/routing` | `AirtelMoneyRoutingService`, `ExchangeRoutingService`, `PayPalRoutingService`, `PesaLinkRoutingService`, `RouteExecutionService`, `RouteFeePolicy`, `RouteQuoteService` | No equivalent routing service package |
 | `services/card` | `CardPaymentService`, `PaystackCardService`, `StripeCardService` | No equivalent card service package |
-| `services/cex` | `BinanceProviderImpl`, `BybitApiClient`, `BybitProviderImpl`, `CexRoutingService`, `ICexProvider` | Partial equivalent in `internal/cex`: Binance market orders and withdrawals are available behind `CRYPTO_LIVE_MODE`, alongside existing account verification and balances; Bybit trading/routing parity remains absent |
+| `services/cex` | `BinanceProviderImpl`, `BybitApiClient`, `BybitProviderImpl`, `CexRoutingService`, `ICexProvider` | Partial equivalent in `internal/cex`: Binance/Bybit linked-account verification, balances, sell-to-fiat and external withdrawal are implemented behind `CEX_LIVE_MODE`; CEX-to-M-Pesa routing is intentionally disabled |
 | `services/chain` | `ChainConfig`, `OnChainDepositService`, `OnChainWithdrawalService` | Partial equivalent in `internal/chain`, `internal/httpapi`, and `internal/store`: EVM transaction signing, RPC confirmation checks, deposit accounting, and withdrawal dispatch exist; withdrawal finality reconciliation remains absent |
 | `services/kyc` | `AmlScreeningService`, `KycService` | Partial: KYC submit/status/webhook routes are implemented; monthly-limit enforcement and AML screening remain missing |
 | `services/merchant` | `MerchantService`, `RefundService`, `SettlementService`, `WebhookDeliveryService` | No equivalent merchant service package |
@@ -314,7 +316,7 @@ The Go schema now includes the email-verification, OTP-secret, and legal-hold fi
 
 ## Java deletion decision
 
-This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 10 Java API routes, has a partial generic withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Crypto/on-chain routes now exist, but on-chain withdrawal finality reconciliation, AML/fraud controls, and audit logging remain gaps. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
+This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 7 Java API routes, has partial generic and CEX-to-M-Pesa withdrawal routes, and is missing major service, persistence, provider, security, and scheduled-job behavior. Crypto/on-chain routes now exist, but on-chain withdrawal finality reconciliation, AML/fraud controls, and audit logging remain gaps. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
 
 ## Source basis
 

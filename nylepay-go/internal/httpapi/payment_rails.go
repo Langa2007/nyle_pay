@@ -622,6 +622,45 @@ func (s *Server) connectCEX(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto.Ok[any]("Successfully linked "+strings.ToUpper(request.Exchange)+" account", nil))
 }
 
+func (s *Server) linkCEX(w http.ResponseWriter, r *http.Request) {
+	var request cexConnectRequest
+	if !decodeBody(w, r, &request) {
+		return
+	}
+	if strings.TrimSpace(request.Exchange) == "" {
+		request.Exchange = request.ExchangeName
+	}
+	if !s.requirePaymentUser(w, r, request.UserID) {
+		return
+	}
+	exchangeName := strings.TrimSpace(request.Exchange)
+	exchange := strings.ToUpper(exchangeName)
+	if exchange == "" || strings.TrimSpace(request.APIKey) == "" || strings.TrimSpace(request.APISecret) == "" {
+		writeError(w, http.StatusBadRequest, "Exchange, API key, and API secret are required")
+		return
+	}
+	if s.cexService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Exchange account linking is not configured")
+		return
+	}
+	err := s.cexService.LinkAccount(r.Context(), request.UserID, exchange, request.APIKey, request.APISecret)
+	request.APIKey, request.APISecret = "", ""
+	if err != nil {
+		switch {
+		case errors.Is(err, cex.ErrUnavailable):
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+		case errors.Is(err, cex.ErrUnsupported):
+			writeError(w, http.StatusBadRequest, "Unsupported exchange")
+		case errors.Is(err, cex.ErrInvalidCredential):
+			writeError(w, http.StatusBadRequest, "Exchange API credentials could not be verified")
+		default:
+			writeError(w, http.StatusBadGateway, "Unable to link exchange account")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": exchangeName + " linked successfully"})
+}
+
 func (s *Server) cexBalances(w http.ResponseWriter, r *http.Request) {
 	userID, err := strconv.ParseInt(r.PathValue("userId"), 10, 64)
 	if err != nil || userID <= 0 {
@@ -647,6 +686,31 @@ func (s *Server) cexBalances(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto.Ok("Balances fetched successfully", balances))
 }
 
+func (s *Server) cexBalancesByQuery(w http.ResponseWriter, r *http.Request) {
+	userID, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("userId")), 10, 64)
+	if err != nil || userID <= 0 {
+		writeError(w, http.StatusBadRequest, "Invalid user ID")
+		return
+	}
+	if !s.requirePaymentUser(w, r, userID) {
+		return
+	}
+	if s.cexService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Exchange balances are not configured")
+		return
+	}
+	balances, err := s.cexService.AggregatedBalances(r.Context(), userID)
+	if err != nil {
+		if errors.Is(err, cex.ErrUnavailable) {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadGateway, "Unable to retrieve exchange balances")
+		return
+	}
+	writeJSON(w, http.StatusOK, balances)
+}
+
 func (s *Server) cexWithdraw(w http.ResponseWriter, r *http.Request) {
 	var request cexWithdrawRequest
 	if !decodeBody(w, r, &request) {
@@ -661,6 +725,22 @@ func (s *Server) cexWithdraw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeError(w, http.StatusServiceUnavailable, "CEX-to-M-Pesa withdrawals remain disabled; Java does not complete the M-Pesa payout")
+}
+
+func (s *Server) cexWithdrawByQuery(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	userID, userErr := strconv.ParseInt(strings.TrimSpace(query.Get("userId")), 10, 64)
+	amount, amountErr := decimal.NewFromString(strings.TrimSpace(query.Get("amount")))
+	if userErr != nil || userID <= 0 || amountErr != nil || amount.Sign() <= 0 ||
+		strings.TrimSpace(query.Get("asset")) == "" || strings.TrimSpace(query.Get("mpesaNumber")) == "" {
+		writeError(w, http.StatusBadRequest, "User ID, asset, M-Pesa number, and a positive amount are required")
+		return
+	}
+	if !s.requirePaymentUser(w, r, userID) {
+		return
+	}
+	writeError(w, http.StatusServiceUnavailable,
+		"CEX-to-M-Pesa withdrawals remain disabled; Java does not complete the M-Pesa payout")
 }
 
 func (s *Server) requirePaymentUser(w http.ResponseWriter, r *http.Request, requestedID int64) bool {
