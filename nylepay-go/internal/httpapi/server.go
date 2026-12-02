@@ -59,6 +59,8 @@ type Server struct {
 		Send(context.Context, string, string) error
 	}
 	businessWebURL      string
+	checkoutDomain      string
+	paystackPublicKey   string
 	bankCollection      config.BankCollectionConfig
 	identityProvider    identity.SmileSubmitter
 	encryptionSecretKey string
@@ -67,6 +69,8 @@ type Server struct {
 type UserIdentityOptions struct {
 	SmileIdentity       identity.SmileSubmitter
 	EncryptionSecretKey string
+	CheckoutDomain      string
+	PaystackPublicKey   string
 }
 
 type accountSecurityEmailSender interface {
@@ -193,6 +197,11 @@ func NewWithUserIdentityProviders(
 	)
 	server.identityProvider = userIdentity.SmileIdentity
 	server.encryptionSecretKey = userIdentity.EncryptionSecretKey
+	server.checkoutDomain = strings.TrimRight(strings.TrimSpace(userIdentity.CheckoutDomain), "/")
+	if server.checkoutDomain == "" {
+		server.checkoutDomain = "https://nyle-pay.onrender.com"
+	}
+	server.paystackPublicKey = userIdentity.PaystackPublicKey
 	return server
 }
 
@@ -294,6 +303,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/users/{userId}/legal-hold", s.adminOnly(s.adminLegalHold))
 	mux.HandleFunc("GET /api/admin/webhooks/failed", s.adminOnly(s.adminFailedWebhooks))
 	mux.HandleFunc("POST /api/admin/webhooks/{id}/retry", s.adminOnly(s.adminRetryWebhook))
+	mux.HandleFunc("POST /api/merchant/register", s.registerMerchant)
+	mux.HandleFunc("GET /api/merchant/profile", s.merchantProfile)
+	mux.HandleFunc("POST /api/merchant/payment-link", s.createMerchantPaymentLink)
+	mux.HandleFunc("GET /api/merchant/payments", s.merchantPayments)
+	mux.HandleFunc("POST /api/merchant/refund", s.refundMerchantPayment)
+	mux.HandleFunc("POST /api/merchant/settlement-account", s.updateMerchantSettlementAccount)
+	mux.HandleFunc("POST /api/merchant/activate/{merchantId}", s.adminOnly(s.activateMerchant))
+	mux.HandleFunc("GET /api/merchant/pay/{reference}", s.getCheckoutSession)
+	mux.HandleFunc("POST /api/merchant/pay/{reference}/initiate", s.initiateCheckoutPayment)
+	mux.HandleFunc("GET /api/merchant/pay/{reference}/status", s.getCheckoutStatus)
+	mux.HandleFunc("GET /checkout/{reference}", s.checkoutPage)
+	mux.HandleFunc("GET /checkout/index.html", s.checkoutIndex)
+	mux.HandleFunc("GET /checkout/checkout.js", s.checkoutAsset)
+	mux.HandleFunc("GET /checkout/checkout.css", s.checkoutAsset)
 	return s.cors(s.authenticate(mux))
 }
 
@@ -314,7 +337,9 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			(r.URL.Path == "/api/auth/otp/verify" && strings.EqualFold(r.URL.Query().Get("purpose"), "LOGIN")) ||
 			r.URL.Path == "/api/payments/webhook/mpesa" ||
 			r.URL.Path == "/api/payments/webhook/mpesa/result" ||
-			r.URL.Path == "/api/payments/webhook/mpesa/timeout" {
+			r.URL.Path == "/api/payments/webhook/mpesa/timeout" ||
+			strings.HasPrefix(r.URL.Path, "/api/merchant/pay/") ||
+			strings.HasPrefix(r.URL.Path, "/checkout/") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -679,6 +704,50 @@ func (s *Server) mpesaWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	transaction, err := backend.TransactionByExternalID(r.Context(), checkoutID)
 	if errors.Is(err, store.ErrNotFound) {
+		checkoutBackend, ok := s.backend.(interface {
+			CheckoutSessionByProviderIntentID(context.Context, string) (models.CheckoutSession, error)
+		})
+		if !ok {
+			writeText(w, http.StatusServiceUnavailable, "Error processing callback")
+			return
+		}
+		session, sessionErr := checkoutBackend.CheckoutSessionByProviderIntentID(r.Context(), checkoutID)
+		if errors.Is(sessionErr, store.ErrNotFound) {
+			writeText(w, http.StatusOK, "Callback processed successfully")
+			return
+		}
+		if sessionErr != nil {
+			writeText(w, http.StatusServiceUnavailable, "Error processing callback")
+			return
+		}
+		if strings.EqualFold(session.Status, "COMPLETED") || strings.EqualFold(session.Status, "FAILED") {
+			writeText(w, http.StatusOK, "Callback processed successfully")
+			return
+		}
+		resultCode := mpesaString(details["ResultCode"])
+		if resultCode == "" {
+			writeText(w, http.StatusServiceUnavailable, "Error processing callback")
+			return
+		}
+		statusResponse, statusErr := provider.CheckSTKStatus(r.Context(), checkoutID)
+		if statusErr != nil || mpesaString(statusResponse["CheckoutRequestID"]) != checkoutID ||
+			mpesaString(statusResponse["ResultCode"]) != resultCode {
+			writeText(w, http.StatusServiceUnavailable, "Error processing callback")
+			return
+		}
+		callbackAmount := mpesaDecimal(details["Amount"])
+		if resultCode == "0" &&
+			(callbackAmount == nil || !callbackAmount.Equal(session.Amount.Ceil())) {
+			writeText(w, http.StatusServiceUnavailable, "Error processing callback")
+			return
+		}
+		if _, err := backend.SettleMpesaCallback(
+			r.Context(), checkoutID, resultCode, mpesaString(details["MpesaReceiptNumber"]),
+			mpesaString(details["PhoneNumber"]), callbackAmount, details,
+		); err != nil {
+			writeText(w, http.StatusServiceUnavailable, "Error processing callback")
+			return
+		}
 		writeText(w, http.StatusOK, "Callback processed successfully")
 		return
 	}

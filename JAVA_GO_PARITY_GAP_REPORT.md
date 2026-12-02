@@ -9,8 +9,8 @@
 At the time of this comparison:
 
 - Java registers **110 method-level controller routes** across 20 controllers.
-- Go registers **58 `/api/...` routes** (plus `GET /healthz`).
-- Matching by HTTP method and route pattern, **52 Java API routes remain absent from Go**.
+- Go registers **68 `/api/...` routes** (plus `GET /healthz` and the hosted checkout route).
+- Matching by HTTP method and route pattern, **41 Java routes remain absent from Go**.
 - One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
 - Route matching alone does not establish request/response or business-rule parity for other matching routes.
 
@@ -87,25 +87,27 @@ KYC submission reuses the Smile Identity integration and Java request fields; id
 
 Every admin route checks the authenticated user's current database role. User details and searches are privacy-safe; GDPR erasure anonymizes account and merchant data while retaining financial records. Deposit completion and transfer reversal update wallet balances and transaction records atomically. Failed webhook retry matches Java's queued `RETRYING` state.
 
+### Merchant and checkout — DONE (11/11 routes)
+
+| Method | Java route | Go status |
+|---|---|---|
+| POST | `/api/merchant/register` | Done |
+| GET | `/api/merchant/profile` | Done |
+| POST | `/api/merchant/payment-link` | Done |
+| GET | `/api/merchant/payments` | Done |
+| POST | `/api/merchant/refund` | Done |
+| POST | `/api/merchant/settlement-account` | Done |
+| POST | `/api/merchant/activate/{merchantId}` | Done |
+| GET | `/api/merchant/pay/{reference}` | Done |
+| POST | `/api/merchant/pay/{reference}/initiate` | Done |
+| GET | `/api/merchant/pay/{reference}/status` | Done |
+| GET | `/checkout/{reference}` | Done |
+
+Merchant secret keys are encrypted at rest and shown only during registration. Checkout and hosted assets are public; wallet payment requires a valid customer JWT matching the supplied user ID. M-Pesa callbacks now complete checkout sessions idempotently and retain the merchant's net amount as pending settlement. Provider refunds, actual merchant payouts, webhook delivery, and card-payment completion still need their provider/service implementations; see the service gaps below.
+
 ## Remaining missing API routes
 
 `{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
-
-### Merchant and checkout — 11
-
-| Method | Java route |
-|---|---|
-| POST | `/api/merchant/register` |
-| GET | `/api/merchant/profile` |
-| POST | `/api/merchant/payment-link` |
-| GET | `/api/merchant/payments` |
-| POST | `/api/merchant/refund` |
-| POST | `/api/merchant/settlement-account` |
-| POST | `/api/merchant/activate/{merchantId}` |
-| GET | `/api/merchant/pay/{reference}` |
-| POST | `/api/merchant/pay/{reference}/initiate` |
-| GET | `/api/merchant/pay/{reference}/status` |
-| GET | `/checkout/{reference}` |
 
 ### Versioned merchant API — 3
 
@@ -193,7 +195,7 @@ Every admin route checks the authenticated user's current database role. User de
 |---|---|
 | GET | `/api/sandbox/health` |
 
-**Total remaining absent routes: 68.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
+**Total remaining absent routes: 41.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
 
 ## Partial route behavior
 
@@ -234,8 +236,8 @@ The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP,
 
 ### Merchants, audit, administration, and fraud
 
-- **Merchant lifecycle (`MerchantService`)**: `registerMerchant`, `getOrCreateSandboxWorkspace`, `registerOrUpdateBusiness`, `createPaymentLink`, merchant session queries, and `activateMerchant`.
-- **Refunds and settlements (`RefundService`, `SettlementService`)**: `initiateRefund`, `processPendingSettlements`, `settleMerchantRealTime`, and `settle`.
+- **Merchant lifecycle (`MerchantService`)**: `registerMerchant`, `createPaymentLink`, merchant session queries, and `activateMerchant` are implemented. Existing Go business-access routes provide sandbox workspace creation and production-profile registration.
+- **Refunds and settlements (`RefundService`, `SettlementService`)**: wallet-checkout refunds are atomic; Paystack/Stripe provider refunds, M-Pesa/bank settlement dispatch, `processPendingSettlements`, and `settleMerchantRealTime` remain absent. Go retains confirmed checkout amounts in `pending_settlement` rather than claiming an external payout succeeded.
 - **Merchant webhooks (`WebhookDeliveryService`)**: `deliverPaymentSuccess`, `deliverRefundSuccess`, `retryFailedDeliveries`, `adminRetry`, and `getFailedDeliveries`, including failed-delivery persistence and scheduled retries.
 - **Administration (`AdminService`)**: the 16 controller routes are implemented in Go HTTP/store code. The admin role guard, privacy-safe lookup, transaction records, GDPR anonymization, merchant approval, legal holds, and webhook retry are covered; Java's unexposed paginated user-directory service method and audit logging are not ported.
 - **Fraud checks (`AntiFraudService`)**: `checkTransaction`, `checkTransactionWithBeneficiary`, and `checkWithdrawal`, including velocity/daily-limit/rapid-fire checks, beneficiary and location signals, soft flags, and fraud blocking.

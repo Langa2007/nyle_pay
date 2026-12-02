@@ -213,6 +213,22 @@ CREATE TABLE IF NOT EXISTS checkout_sessions (
     expires_at TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_checkout_sessions_merchant_created ON checkout_sessions(merchant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_checkout_sessions_provider_intent ON checkout_sessions(provider_intent_id);
+CREATE TABLE IF NOT EXISTS refunds (
+    id BIGSERIAL PRIMARY KEY,
+    transaction_id BIGINT NOT NULL REFERENCES transactions(id),
+    checkout_session_id BIGINT REFERENCES checkout_sessions(id),
+    merchant_id BIGINT NOT NULL REFERENCES merchants(id),
+    customer_id BIGINT REFERENCES users(id),
+    amount NUMERIC(38, 18) NOT NULL,
+    currency VARCHAR(16) NOT NULL,
+    reason VARCHAR(255) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    provider_refund_id VARCHAR(255),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+ALTER TABLE refunds ADD COLUMN IF NOT EXISTS checkout_session_id BIGINT;
+CREATE INDEX IF NOT EXISTS idx_refunds_transaction_id ON refunds(transaction_id);
 CREATE TABLE IF NOT EXISTS webhook_delivery_logs (
     id BIGSERIAL PRIMARY KEY,
     event_id VARCHAR(64) NOT NULL,
@@ -973,7 +989,7 @@ func (p *Postgres) SettleMpesaCallback(
 	transaction, err := scanTransaction(tx.QueryRowContext(ctx,
 		`SELECT `+transactionColumns+` FROM transactions WHERE external_id = $1 FOR UPDATE`, externalID))
 	if errors.Is(err, ErrNotFound) {
-		return false, nil
+		return p.settleCheckoutMpesaCallback(ctx, tx, externalID, resultCode)
 	}
 	if err != nil {
 		return false, err

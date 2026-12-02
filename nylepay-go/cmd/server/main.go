@@ -74,6 +74,8 @@ func main() {
 		httpapi.UserIdentityOptions{
 			SmileIdentity:       identity.NewSmileClient(cfg.Providers.SmileIdentity, nil),
 			EncryptionSecretKey: cfg.EncryptionSecretKey,
+			CheckoutDomain:      cfg.CheckoutDomain,
+			PaystackPublicKey:   cfg.Providers.Paystack.PublicKey,
 		},
 	).Handler()
 	addr := cfg.Address + ":" + cfg.Port
