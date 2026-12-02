@@ -18,6 +18,7 @@ import (
 	"github.com/nyle/nylepay/internal/auth"
 	"github.com/nyle/nylepay/internal/config"
 	"github.com/nyle/nylepay/internal/dto"
+	"github.com/nyle/nylepay/internal/identity"
 	"github.com/nyle/nylepay/internal/models"
 	"github.com/nyle/nylepay/internal/mpesa"
 	"github.com/nyle/nylepay/internal/store"
@@ -57,8 +58,15 @@ type Server struct {
 	sms           interface {
 		Send(context.Context, string, string) error
 	}
-	businessWebURL string
-	bankCollection config.BankCollectionConfig
+	businessWebURL      string
+	bankCollection      config.BankCollectionConfig
+	identityProvider    identity.SmileSubmitter
+	walletEncryptionKey string
+}
+
+type UserIdentityOptions struct {
+	SmileIdentity       identity.SmileSubmitter
+	WalletEncryptionKey string
 }
 
 type accountSecurityEmailSender interface {
@@ -81,6 +89,14 @@ type mpesaStore interface {
 
 type bankDepositStore interface {
 	CreatePendingBankDeposit(context.Context, store.BankDepositIntent) (models.Transaction, error)
+}
+
+type cryptoWalletBackend interface {
+	CreateCryptoWallet(context.Context, int64, string, string) (store.CryptoWalletResult, error)
+}
+
+type identitySubmissionBackend interface {
+	SaveKYCSubmission(context.Context, int64, string, string) error
 }
 
 type mpesaWithdrawalStore interface {
@@ -140,6 +156,34 @@ func NewWithEmailProvider(
 	if securityEmail, ok := emailSender.(accountSecurityEmailSender); ok {
 		server.securityEmail = securityEmail
 	}
+	return server
+}
+
+func NewWithUserIdentityProviders(
+	backend Backend,
+	jwtSecret string,
+	tokenLifetime time.Duration,
+	provider MpesaProvider,
+	bankCollection config.BankCollectionConfig,
+	emailSender interface {
+		SendWelcome(context.Context, string, string) error
+		Send(context.Context, string, string, string) error
+		SendBusinessAccessVerification(context.Context, string, string, string) error
+		SendPasswordReset(context.Context, string, string, string) error
+		SendSecurityCode(context.Context, string, string, string, string) error
+	},
+	smsSender interface {
+		Send(context.Context, string, string) error
+	},
+	businessWebURL string,
+	userIdentity UserIdentityOptions,
+) *Server {
+	server := NewWithAccountSecurityProviders(
+		backend, jwtSecret, tokenLifetime, provider, bankCollection,
+		emailSender, smsSender, businessWebURL,
+	)
+	server.identityProvider = userIdentity.SmileIdentity
+	server.walletEncryptionKey = userIdentity.WalletEncryptionKey
 	return server
 }
 
@@ -203,11 +247,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/users/{id}/mpesa", s.updateMpesa)
 	mux.HandleFunc("PUT /api/users/{id}/bank", s.updateBank)
 	mux.HandleFunc("PUT /api/users/{id}/profile", s.updateProfile)
+	mux.HandleFunc("POST /api/users/{id}/crypto-wallet", s.createCryptoWallet)
+	mux.HandleFunc("POST /api/users/{id}/verify-identity", s.verifyIdentity)
 	mux.HandleFunc("GET /api/users/{id}/balance", s.balances)
 	mux.HandleFunc("GET /api/users/{id}/balance/{currency}", s.balance)
 	mux.HandleFunc("POST /api/users/{id}/transfer", s.transfer)
 	mux.HandleFunc("POST /api/users/{id}/convert", s.convert)
 	mux.HandleFunc("GET /api/wallet/balances/{id}", s.balances)
+	mux.HandleFunc("POST /api/wallet/create-crypto/{id}", s.createCryptoWallet)
 	mux.HandleFunc("GET /api/payments/transaction/{id}", s.transactionByID)
 	mux.HandleFunc("GET /api/payments/user/{id}/transactions", s.userTransactions)
 	mux.HandleFunc("POST /api/payments/deposit/mpesa", s.mpesaDeposit)

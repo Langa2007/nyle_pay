@@ -14,6 +14,7 @@ import (
 	"github.com/nyle/nylepay/internal/config"
 	"github.com/nyle/nylepay/internal/email"
 	"github.com/nyle/nylepay/internal/httpapi"
+	"github.com/nyle/nylepay/internal/identity"
 	"github.com/nyle/nylepay/internal/mpesa"
 	"github.com/nyle/nylepay/internal/sms"
 	"github.com/nyle/nylepay/internal/store"
@@ -61,7 +62,7 @@ func main() {
 	mpesaClient := mpesa.NewClient(cfg.Mpesa, nil, "")
 	emailSender := email.NewResendClient(cfg.Providers.Resend, nil)
 	smsSender := sms.NewAfricaTalkingClient(cfg.Providers.AfricaTalking, nil)
-	handler := httpapi.NewWithAccountSecurityProviders(
+	handler := httpapi.NewWithUserIdentityProviders(
 		repository,
 		cfg.JWTSecret,
 		time.Duration(cfg.JWTExpiration)*time.Millisecond,
@@ -70,6 +71,10 @@ func main() {
 		emailSender,
 		smsSender,
 		cfg.BusinessWebURL,
+		httpapi.UserIdentityOptions{
+			SmileIdentity:       identity.NewSmileClient(cfg.Providers.SmileIdentity, nil),
+			WalletEncryptionKey: cfg.EncryptionSecretKey,
+		},
 	).Handler()
 	addr := cfg.Address + ":" + cfg.Port
 	log.Printf("nylepay (go) listening on %s", addr)

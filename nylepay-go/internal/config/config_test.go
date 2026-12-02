@@ -62,6 +62,10 @@ func TestLoadReadsMpesabaseURLAndProviderSettings(t *testing.T) {
 	t.Setenv("AFRICASTALKING_API_KEY", "sms-api-key")
 	t.Setenv("AFRICASTALKING_USERNAME", "nylepay")
 	t.Setenv("AFRICASTALKING_BASE_URL", "https://sms.example.test/messaging")
+	t.Setenv("SMILE_BASE_URL", "https://identity.example.test/v1")
+	t.Setenv("SMILE_PARTNER_ID", "identity-partner")
+	t.Setenv("SMILE_API_KEY", "identity-api-key")
+	t.Setenv("SMILE_LIVE_MODE", "true")
 
 	cfg := Load()
 	if cfg.Mpesa.BaseURL != "https://private-mpesa.example.test/api" ||
@@ -76,6 +80,12 @@ func TestLoadReadsMpesabaseURLAndProviderSettings(t *testing.T) {
 		cfg.Providers.AfricaTalking.Username != "nylepay" ||
 		cfg.Providers.AfricaTalking.BaseURL != "https://sms.example.test/messaging" {
 		t.Fatal("Africa's Talking configuration was not loaded from the environment")
+	}
+	if cfg.Providers.SmileIdentity.BaseURL != "https://identity.example.test/v1" ||
+		cfg.Providers.SmileIdentity.PartnerID != "identity-partner" ||
+		cfg.Providers.SmileIdentity.APIKey != "identity-api-key" ||
+		!cfg.Providers.SmileIdentity.LiveMode {
+		t.Fatal("Smile Identity configuration was not loaded from the environment")
 	}
 }
 
@@ -94,8 +104,13 @@ func TestSensitiveConfigurationIsNotJSONSerialized(t *testing.T) {
 		},
 		Providers: ProviderConfig{
 			AfricaTalking: AfricaTalkingConfig{
-				APIKey: "sms-secret",
+				APIKey:  "sms-secret",
 				BaseURL: "https://private-sms.example.test/messaging",
+			},
+			SmileIdentity: SmileIdentityConfig{
+				BaseURL:   "https://private-identity.example.test/v1",
+				PartnerID: "identity-partner-secret",
+				APIKey:    "identity-api-key-secret",
 			},
 			Paystack: PaystackConfig{
 				BaseURL:   "https://private-paystack.example.test",
@@ -124,6 +139,9 @@ func TestSensitiveConfigurationIsNotJSONSerialized(t *testing.T) {
 		"https://private-callback.example.test",
 		"sms-secret",
 		"https://private-sms.example.test/messaging",
+		"https://private-identity.example.test/v1",
+		"identity-partner-secret",
+		"identity-api-key-secret",
 		"https://private-paystack.example.test",
 		"paystack-secret",
 		"https://private-rpc.example.test/key",

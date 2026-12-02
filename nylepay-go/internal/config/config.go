@@ -315,7 +315,7 @@ func Load() *Config {
 				LiveMode:      getEnvBool("PAYPAL_LIVE_MODE", false),
 			},
 			SmileIdentity: SmileIdentityConfig{
-				BaseURL:   os.Getenv("SMILE_BASE_URL"),
+				BaseURL:   getEnv("SMILE_BASE_URL", "https://api.smileidentity.com/v1"),
 				PartnerID: os.Getenv("SMILE_PARTNER_ID"),
 				APIKey:    os.Getenv("SMILE_API_KEY"),
 				LiveMode:  getEnvBool("SMILE_LIVE_MODE", false),

@@ -42,6 +42,11 @@ type fakeBackend struct {
 	callbackDetails           map[string]any
 	bankDepositInput          store.BankDepositIntent
 	bankDepositCalls          int
+	cryptoWalletCalls         int
+	cryptoWalletAddress       string
+	cryptoWalletEncryptedKey  string
+	kycProvider               string
+	kycReference              string
 	withdrawalPhone           string
 	withdrawalAmount          decimal.Decimal
 	withdrawalReserveCalls    int
@@ -75,6 +80,28 @@ type fakeSecurityMailer struct {
 	otpCode      string
 	otpPurpose   string
 	err          error
+}
+
+type fakeIdentityProvider struct {
+	calls          int
+	userID         int64
+	documentType   string
+	documentNumber string
+	country        string
+	selfie         string
+	jobReference   string
+	err            error
+}
+
+func (f *fakeIdentityProvider) Submit(
+	_ context.Context,
+	userID int64,
+	documentType, documentNumber, country, selfie string,
+) (string, error) {
+	f.calls++
+	f.userID, f.documentType, f.documentNumber = userID, documentType, documentNumber
+	f.country, f.selfie = country, selfie
+	return f.jobReference, f.err
 }
 
 func (f *fakeSecurityMailer) SendWelcome(context.Context, string, string) error {
@@ -128,6 +155,29 @@ func (f *fakeBackend) CreateUser(_ context.Context, input store.Registration) (m
 		Role: "USER", AccountStatus: accountStatus, EmailVerified: input.EmailVerified,
 	}
 	return f.user, nil
+}
+
+func (f *fakeBackend) CreateCryptoWallet(
+	_ context.Context, _ int64, address, encryptedKey string,
+) (store.CryptoWalletResult, error) {
+	f.cryptoWalletCalls++
+	f.cryptoWalletAddress, f.cryptoWalletEncryptedKey = address, encryptedKey
+	return store.CryptoWalletResult{
+		Address:         address,
+		Chains:          []string{"ETHEREUM", "POLYGON", "ARBITRUM", "BASE"},
+		SupportedTokens: []string{"ETH", "USDT", "USDC", "DAI"},
+		Message:         "Custody wallet created on Ethereum, Polygon, Arbitrum, and Base.",
+	}, nil
+}
+
+func (f *fakeBackend) SaveKYCSubmission(
+	_ context.Context, _ int64, provider, reference string,
+) error {
+	f.kycProvider, f.kycReference = provider, reference
+	f.user.KycStatus = "PENDING"
+	f.user.KycProvider = provider
+	f.user.KycReference = reference
+	return nil
 }
 
 func (f *fakeBackend) UserByEmail(_ context.Context, email string) (models.User, error) {
@@ -1456,5 +1506,195 @@ func TestLogoutAcknowledgesButDoesNotRevokeAccessToken(t *testing.T) {
 	server.Handler().ServeHTTP(profileResponse, profile)
 	if profileResponse.Code != http.StatusOK {
 		t.Fatalf("stateless logout unexpectedly revoked token: %d %s", profileResponse.Code, profileResponse.Body)
+	}
+}
+
+func TestCryptoWalletCreationRoutesPersistEncryptedKeysAndKeepThemPrivate(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		path string
+		raw  bool
+	}{
+		{path: "/api/users/1/crypto-wallet"},
+		{path: "/api/wallet/create-crypto/1", raw: true},
+	} {
+		server := New(backend, secret, time.Hour)
+		server.walletEncryptionKey = "wallet-encryption-secret-for-tests"
+		request := httptest.NewRequest(http.MethodPost, test.path, nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("POST %s failed: %d %s", test.path, response.Code, response.Body)
+		}
+		if !strings.Contains(response.Body.String(), "ETHEREUM") ||
+			!strings.Contains(response.Body.String(), "supportedTokens") {
+			t.Errorf("POST %s did not return wallet metadata: %s", test.path, response.Body)
+		}
+		if !test.raw && !strings.Contains(response.Body.String(), "Crypto wallet created successfully") {
+			t.Errorf("user wallet route did not use the success envelope: %s", response.Body)
+		}
+		if test.raw && strings.Contains(response.Body.String(), `"status"`) {
+			t.Errorf("wallet route should return the Java raw response shape: %s", response.Body)
+		}
+		if backend.cryptoWalletAddress == "" || backend.cryptoWalletEncryptedKey == "" {
+			t.Fatal("wallet address or encrypted private key was not persisted")
+		}
+		if strings.Contains(response.Body.String(), backend.cryptoWalletEncryptedKey) {
+			t.Fatal("response exposed the encrypted private key")
+		}
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/wallet/create-crypto/2", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	New(backend, secret, time.Hour).Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("wallet creation for another user returned %d, want forbidden", response.Code)
+	}
+}
+
+func TestIdentityVerificationSubmitsAndPersistsOnlyProviderReference(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	provider := &fakeIdentityProvider{jobReference: "smile-job-123"}
+	server := New(backend, secret, time.Hour)
+	server.identityProvider = provider
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	query := url.Values{
+		"documentType":   {"ID"},
+		"documentNumber": {"ID-PRIVATE-7281"},
+		"country":        {"ke"},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/users/1/verify-identity?"+query.Encode(), nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("identity submission failed: %d %s", response.Code, response.Body)
+	}
+	if provider.calls != 1 || provider.userID != 1 ||
+		provider.documentType != "NATIONAL_ID" || provider.documentNumber != "ID-PRIVATE-7281" ||
+		provider.country != "KE" {
+		t.Fatalf("provider received unexpected identity request: %+v", provider)
+	}
+	if backend.kycProvider != "SMILE_IDENTITY" || backend.kycReference != "smile-job-123" ||
+		backend.user.KycStatus != "PENDING" {
+		t.Fatalf("KYC submission was not persisted: %+v", backend.user)
+	}
+	if strings.Contains(response.Body.String(), "ID-PRIVATE-7281") ||
+		!strings.Contains(response.Body.String(), "smile-job-123") {
+		t.Fatalf("response leaked identity data or omitted job reference: %s", response.Body)
+	}
+}
+
+func TestIdentityVerificationAcceptsJSONBodyAndDefaultCountry(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	provider := &fakeIdentityProvider{jobReference: "smile-json-123"}
+	server := New(backend, secret, time.Hour)
+	server.identityProvider = provider
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"documentType":"DRIVER_LICENSE","documentNumber":"DL-12345","selfieBase64":"aGVsbG8="}`
+	request := httptest.NewRequest(http.MethodPost, "/api/users/1/verify-identity", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("JSON identity submission failed: %d %s", response.Code, response.Body)
+	}
+	if provider.documentType != "DRIVERS_LICENSE" || provider.country != "KE" || provider.selfie != "aGVsbG8=" {
+		t.Fatalf("JSON identity request was not normalized: %+v", provider)
+	}
+}
+
+func TestPendingIdentityVerificationIsNotSubmittedAgain(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{
+		ID: 1, Email: "ada@example.com", Role: "USER", KycStatus: "PENDING", KycReference: "smile-existing",
+	}}
+	provider := &fakeIdentityProvider{jobReference: "unused"}
+	server := New(backend, secret, time.Hour)
+	server.identityProvider = provider
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost,
+		"/api/users/1/verify-identity?documentType=PASSPORT&documentNumber=P123456", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || provider.calls != 0 ||
+		!strings.Contains(response.Body.String(), "smile-existing") {
+		t.Fatalf("pending verification was resubmitted: %d calls=%d %s", response.Code, provider.calls, response.Body)
+	}
+}
+
+func TestIdentityVerificationRejectsInvalidInputAndDoesNotAutoApprove(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	provider := &fakeIdentityProvider{jobReference: "unused"}
+	server := New(backend, secret, time.Hour)
+	server.identityProvider = provider
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost,
+		"/api/users/1/verify-identity?documentType=PASSPORT&documentNumber=P123456&country=KE&selfieBase64=not-base64", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || provider.calls != 0 {
+		t.Fatalf("invalid selfie returned %d and invoked provider %d times", response.Code, provider.calls)
+	}
+
+	server.identityProvider = nil
+	request = httptest.NewRequest(http.MethodPost,
+		"/api/users/1/verify-identity?documentType=PASSPORT&documentNumber=P123456", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), "VERIFIED") {
+		t.Fatalf("unconfigured identity provider did not fail safely: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestVerifiedIdentityIsNotResubmitted(t *testing.T) {
+	const secret = "test-secret-with-32-bytes-long-enough"
+	backend := &fakeBackend{user: models.User{
+		ID: 1, Email: "ada@example.com", Role: "USER", KycStatus: "VERIFIED",
+	}}
+	provider := &fakeIdentityProvider{}
+	server := New(backend, secret, time.Hour)
+	server.identityProvider = provider
+	token, err := auth.Issue([]byte(secret), backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost,
+		"/api/users/1/verify-identity?documentType=PASSPORT&documentNumber=P123456", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || provider.calls != 0 ||
+		!strings.Contains(response.Body.String(), "ALREADY_VERIFIED") {
+		t.Fatalf("verified user was resubmitted: %d calls=%d %s", response.Code, provider.calls, response.Body)
 	}
 }

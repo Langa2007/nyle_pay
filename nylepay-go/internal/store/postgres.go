@@ -23,6 +23,7 @@ var (
 	ErrDuplicatePhone       = errors.New("MPesa number already registered")
 	ErrInactiveAccount      = errors.New("account cannot initiate outgoing transactions")
 	ErrChallengeRateLimited = errors.New("verification code was recently sent")
+	ErrKYCAlreadyVerified   = errors.New("identity is already verified")
 )
 
 type Postgres struct {
@@ -124,6 +125,16 @@ CREATE TABLE IF NOT EXISTS wallet_balances (
     amount NUMERIC(38, 18) NOT NULL DEFAULT 0,
     PRIMARY KEY (wallet_id, currency_code)
 );
+CREATE TABLE IF NOT EXISTS crypto_wallets (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    chain VARCHAR(20) NOT NULL,
+    address VARCHAR(42) NOT NULL,
+    encrypted_private_key VARCHAR(1024) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_crypto_wallet_user_chain UNIQUE (user_id, chain)
+);
+CREATE INDEX IF NOT EXISTS idx_crypto_wallets_address ON crypto_wallets (LOWER(address));
 CREATE TABLE IF NOT EXISTS transactions (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL,
@@ -174,6 +185,13 @@ type BankDepositIntent struct {
 	AccountName        string
 	Country            string
 	RequestedReference string
+}
+
+type CryptoWalletResult struct {
+	Address         string   `json:"address"`
+	Chains          []string `json:"chains"`
+	SupportedTokens []string `json:"supportedTokens"`
+	Message         string   `json:"message"`
 }
 
 type MpesaWithdrawalReservation struct {
@@ -243,6 +261,142 @@ RETURNING id, full_name, email, password, role, account_status, failed_login_att
 		return models.User{}, err
 	}
 	return user, nil
+}
+
+func (p *Postgres) CreateCryptoWallet(
+	ctx context.Context,
+	userID int64,
+	generatedAddress, generatedEncryptedKey string,
+) (CryptoWalletResult, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return CryptoWalletResult{}, err
+	}
+	defer tx.Rollback()
+
+	var lockedUserID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT id FROM users WHERE id = $1 FOR UPDATE`, userID,
+	).Scan(&lockedUserID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return CryptoWalletResult{}, ErrNotFound
+		}
+		return CryptoWalletResult{}, err
+	}
+
+	chains := []string{"ETHEREUM", "POLYGON", "ARBITRUM", "BASE"}
+	tokens := []string{"ETH", "USDT", "USDC", "DAI"}
+	address, encryptedKey := generatedAddress, generatedEncryptedKey
+	rows, err := tx.QueryContext(ctx, `
+SELECT address, encrypted_private_key FROM crypto_wallets
+WHERE user_id = $1 ORDER BY id`, userID)
+	if err != nil {
+		return CryptoWalletResult{}, err
+	}
+	hasExisting := false
+	for rows.Next() {
+		var existingAddress, existingEncryptedKey string
+		if err := rows.Scan(&existingAddress, &existingEncryptedKey); err != nil {
+			rows.Close()
+			return CryptoWalletResult{}, err
+		}
+		if !hasExisting {
+			address, encryptedKey = existingAddress, existingEncryptedKey
+			hasExisting = true
+			continue
+		}
+		if !strings.EqualFold(address, existingAddress) || encryptedKey != existingEncryptedKey {
+			rows.Close()
+			return CryptoWalletResult{}, errors.New("inconsistent crypto wallet records")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return CryptoWalletResult{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return CryptoWalletResult{}, err
+	}
+	if strings.TrimSpace(address) == "" || strings.TrimSpace(encryptedKey) == "" {
+		return CryptoWalletResult{}, errors.New("crypto wallet key material is required")
+	}
+
+	for _, chain := range chains {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO crypto_wallets (user_id, chain, address, encrypted_private_key)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id, chain) DO NOTHING`,
+			userID, chain, address, encryptedKey,
+		); err != nil {
+			return CryptoWalletResult{}, err
+		}
+	}
+
+	var walletID int64
+	err = tx.QueryRowContext(ctx, `
+SELECT id FROM wallets WHERE user_id = $1 ORDER BY id LIMIT 1 FOR UPDATE`, userID,
+	).Scan(&walletID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx,
+			`INSERT INTO wallets (user_id) VALUES ($1) RETURNING id`, userID,
+		).Scan(&walletID)
+	}
+	if err != nil {
+		return CryptoWalletResult{}, err
+	}
+	for _, currency := range []string{"ETH", "USDT", "USDC", "DAI", "KSH", "USD"} {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO wallet_balances (wallet_id, currency_code, amount)
+VALUES ($1, $2, 0)
+ON CONFLICT (wallet_id, currency_code) DO NOTHING`, walletID, currency); err != nil {
+			return CryptoWalletResult{}, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE users SET crypto_address = $1 WHERE id = $2`, address, userID,
+	); err != nil {
+		return CryptoWalletResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return CryptoWalletResult{}, err
+	}
+
+	return CryptoWalletResult{
+		Address:         address,
+		Chains:          chains,
+		SupportedTokens: tokens,
+		Message:         "Custody wallet created on Ethereum, Polygon, Arbitrum, and Base. Deposit to the address above on any of these chains.",
+	}, nil
+}
+
+func (p *Postgres) SaveKYCSubmission(ctx context.Context, userID int64, provider, reference string) error {
+	result, err := p.db.ExecContext(ctx, `
+UPDATE users
+SET kyc_status = 'PENDING', kyc_provider = $1, kyc_reference = $2, kyc_verified_at = NULL
+WHERE id = $3 AND COALESCE(kyc_status, 'NONE') <> 'VERIFIED'`, provider, reference, userID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows > 0 {
+		return nil
+	}
+	var status string
+	if err := p.db.QueryRowContext(ctx,
+		`SELECT COALESCE(kyc_status, 'NONE') FROM users WHERE id = $1`, userID,
+	).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if strings.EqualFold(status, "VERIFIED") {
+		return ErrKYCAlreadyVerified
+	}
+	return ErrNotFound
 }
 
 func (p *Postgres) UserByEmail(ctx context.Context, email string) (models.User, error) {
