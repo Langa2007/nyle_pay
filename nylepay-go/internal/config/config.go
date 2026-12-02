@@ -46,6 +46,7 @@ type Config struct {
 
 	// Payment, identity, and market-data providers
 	Providers ProviderConfig
+	CEX       CEXConfig
 
 	// Bank collection instructions
 	BankCollection BankCollectionConfig
@@ -146,7 +147,14 @@ type FlutterwaveConfig struct {
 	PublicKey     string `json:"-"`
 	EncryptionKey string `json:"-"`
 	WebhookSecret string `json:"-"`
+	CallbackURL   string `json:"-"`
 	LiveMode      bool
+}
+
+type CEXConfig struct {
+	LiveMode       bool
+	BinanceBaseURL string `json:"-"`
+	BybitBaseURL   string `json:"-"`
 }
 
 type PaystackConfig struct {
@@ -291,6 +299,7 @@ func Load() *Config {
 				PublicKey:     os.Getenv("FLUTTERWAVE_PUBLIC_KEY"),
 				EncryptionKey: os.Getenv("FLUTTERWAVE_ENC_KEY"),
 				WebhookSecret: os.Getenv("FLUTTERWAVE_WEBHOOK_SECRET"),
+				CallbackURL:   os.Getenv("FLUTTERWAVE_CALLBACK_URL"),
 				LiveMode:      getEnvBool("FLUTTERWAVE_LIVE_MODE", false),
 			},
 			Paystack: PaystackConfig{
@@ -338,6 +347,11 @@ func Load() *Config {
 				ArbitrumRPCURL: os.Getenv("ARBITRUM_RPC_URL"),
 				BaseRPCURL:     os.Getenv("BASE_RPC_URL"),
 			},
+		},
+		CEX: CEXConfig{
+			LiveMode:       getEnvBool("CEX_LIVE_MODE", false),
+			BinanceBaseURL: getEnv("BINANCE_BASE_URL", "https://api.binance.com"),
+			BybitBaseURL:   getEnv("BYBIT_BASE_URL", "https://api.bybit.com"),
 		},
 
 		BankCollection: BankCollectionConfig{

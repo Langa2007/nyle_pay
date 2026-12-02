@@ -66,6 +66,9 @@ type Server struct {
 	encryptionSecretKey string
 	mpesaWebhookSecret  string
 	bankWebhookSecret   string
+	bankProvider        bankRailProvider
+	cexService          cexAccountService
+	bankCallbackURL     string
 }
 
 type UserIdentityOptions struct {

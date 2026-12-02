@@ -11,8 +11,10 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/nyle/nylepay/internal/cex"
 	"github.com/nyle/nylepay/internal/config"
 	"github.com/nyle/nylepay/internal/email"
+	"github.com/nyle/nylepay/internal/flutterwave"
 	"github.com/nyle/nylepay/internal/httpapi"
 	"github.com/nyle/nylepay/internal/identity"
 	"github.com/nyle/nylepay/internal/mpesa"
@@ -79,6 +81,11 @@ func main() {
 		},
 	)
 	api.ConfigurePaymentWebhookSecrets(cfg.Mpesa.WebhookSecret, cfg.Providers.Flutterwave.WebhookSecret)
+	api.ConfigurePaymentRailServices(
+		flutterwave.NewClient(cfg.Providers.Flutterwave, nil),
+		cex.NewService(repository, cfg.EncryptionSecretKey, cfg.CEX, nil),
+		cfg.Providers.Flutterwave.CallbackURL,
+	)
 	handler := api.Handler()
 	addr := cfg.Address + ":" + cfg.Port
 	log.Printf("nylepay (go) listening on %s", addr)

@@ -10,9 +10,91 @@ import (
 	"time"
 
 	"github.com/nyle/nylepay/internal/auth"
+	"github.com/nyle/nylepay/internal/flutterwave"
 	"github.com/nyle/nylepay/internal/models"
+	"github.com/nyle/nylepay/internal/store"
 	"github.com/shopspring/decimal"
 )
+
+type bankRouteTestBackend struct {
+	*paymentRailsTestBackend
+	transaction      models.Transaction
+	intent           store.BankToMpesaIntent
+	claimCount       int
+	dispatchStatus   string
+	dispatchResponse map[string]any
+}
+
+func (f *bankRouteTestBackend) SaveVerifiedBankDetail(
+	_ context.Context, userID int64, bankName, bankCode, accountNumber, accountName string,
+) (store.BankDetail, error) {
+	return store.BankDetail{
+		UserID: userID, BankName: bankName, BankCode: bankCode,
+		AccountNumber: accountNumber, AccountName: accountName,
+	}, nil
+}
+
+func (f *bankRouteTestBackend) CreatePendingBankToMpesa(_ context.Context, input store.BankToMpesaIntent) (models.Transaction, error) {
+	f.intent = input
+	f.transaction = models.Transaction{
+		ID: 81, UserID: input.UserID, Type: "DEPOSIT", Provider: "BANK",
+		Amount: input.Amount, Currency: "KSH", Status: "PENDING",
+		ExternalID: input.Reference, TransactionCode: "B2MP-test",
+	}
+	return f.transaction, nil
+}
+
+func (f *bankRouteTestBackend) RecordBankTransferInitiation(context.Context, string, map[string]any, bool) error {
+	return nil
+}
+
+func (f *bankRouteTestBackend) ClaimBankToMpesaDispatch(_ context.Context, reference string) (models.Transaction, bool, error) {
+	if reference != f.intent.Reference {
+		return models.Transaction{}, false, store.ErrNotFound
+	}
+	f.claimCount++
+	if f.claimCount > 1 {
+		return f.transaction, false, nil
+	}
+	metadata, _ := json.Marshal(map[string]any{"nextLeg": "MPESA_PUSH", "mpesaNumber": f.intent.MpesaNumber})
+	f.transaction.Metadata = string(metadata)
+	return f.transaction, true, nil
+}
+
+func (f *bankRouteTestBackend) CompleteBankToMpesaDispatch(
+	_ context.Context, _ int64, status string, response map[string]any,
+) error {
+	f.dispatchStatus, f.dispatchResponse = status, response
+	return nil
+}
+
+type bankRouteTestProvider struct {
+	resolvedName string
+	transfer     flutterwave.TransferRequest
+}
+
+func (f *bankRouteTestProvider) ResolveAccount(context.Context, string, string) (string, error) {
+	return f.resolvedName, nil
+}
+
+func (f *bankRouteTestProvider) InitiateTransfer(_ context.Context, request flutterwave.TransferRequest) (map[string]any, error) {
+	f.transfer = request
+	return map[string]any{"status": "success", "data": map[string]any{"id": 22, "reference": request.Reference}}, nil
+}
+
+type visaQueueTestBackend struct {
+	*fakeBackend
+	intent store.VisaWithdrawalIntent
+}
+
+func (f *visaQueueTestBackend) QueueVisaWithdrawal(_ context.Context, input store.VisaWithdrawalIntent) (models.Transaction, error) {
+	f.intent = input
+	return models.Transaction{
+		ID: 92, UserID: input.UserID, Type: "WITHDRAW", Provider: "VISA",
+		Amount: input.Amount, Currency: input.Currency, Status: "PROCESSING",
+		TransactionCode: "VISA-test",
+	}, nil
+}
 
 type paymentRailsTestBackend struct {
 	*fakeBackend
@@ -283,6 +365,78 @@ func TestPaymentWebhooksValidateAndProcessConfiguredCallback(t *testing.T) {
 	}
 }
 
+func TestBankToMpesaDispatchesOnlyAfterSuccessfulBankCallback(t *testing.T) {
+	backend := &bankRouteTestBackend{
+		paymentRailsTestBackend: &paymentRailsTestBackend{
+			fakeBackend: &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}},
+			callbackOK:  true,
+		},
+	}
+	server, token := paymentRailsTestServer(t, backend)
+	mpesaProvider := &fakeMpesaProvider{b2cResponse: map[string]any{"ResponseCode": "0", "ConversationID": "mpesa-1"}}
+	bankProvider := &bankRouteTestProvider{resolvedName: "Ada Lovelace"}
+	server.mpesa = mpesaProvider
+	server.ConfigurePaymentWebhookSecrets("mpesa-secret", "bank-secret")
+	server.ConfigurePaymentRailServices(bankProvider, nil, "https://nylepay.example/api/payments/webhook/bank")
+
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/bank/route-to-mpesa", strings.NewReader(
+		`{"userId":1,"bankCode":"001","accountNumber":"1234567890","amount":250,"mpesaNumber":"0712345678"}`,
+	))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("route status = %d, want 202: %s", response.Code, response.Body.String())
+	}
+	if mpesaProvider.b2cCalls != 0 {
+		t.Fatalf("M-Pesa was called before bank confirmation: %d calls", mpesaProvider.b2cCalls)
+	}
+	if bankProvider.transfer.Reference != backend.intent.Reference ||
+		bankProvider.transfer.CallbackURL != "https://nylepay.example/api/payments/webhook/bank" ||
+		bankProvider.transfer.Currency != "KSH" {
+		t.Fatalf("bank transfer request = %#v", bankProvider.transfer)
+	}
+	if backend.intent.MpesaNumber != "254712345678" {
+		t.Fatalf("normalized M-Pesa number = %q", backend.intent.MpesaNumber)
+	}
+
+	callback := `{"data":{"tx_ref":"` + backend.intent.Reference + `","status":"successful"}}`
+	for attempt := 0; attempt < 2; attempt++ {
+		request = httptest.NewRequest(http.MethodPost, "/api/payments/webhook/bank", strings.NewReader(callback))
+		request.Header.Set("X-Verif-Hash", "bank-secret")
+		response = httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("bank callback status = %d, want 200: %s", response.Code, response.Body.String())
+		}
+	}
+	if mpesaProvider.b2cCalls != 1 || backend.dispatchStatus != "SUBMITTED" {
+		t.Fatalf("M-Pesa calls/status = %d/%q, want 1/SUBMITTED", mpesaProvider.b2cCalls, backend.dispatchStatus)
+	}
+}
+
+func TestVisaSendQueuesOnlyMaskedCardDetails(t *testing.T) {
+	backend := &visaQueueTestBackend{
+		fakeBackend: &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}},
+	}
+	server, token := paymentRailsTestServer(t, backend)
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/visa/send", strings.NewReader(
+		`{"userId":1,"amount":25,"currency":"USD","method":"VISA_DIRECT","cardNumber":"4111111111111111","cvv":"123","recipientName":"Ada Lovelace","country":"US"}`,
+	))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("Visa queue status = %d: %s", response.Code, response.Body.String())
+	}
+	if backend.intent.CardLast4 != "1111" || backend.intent.Amount.String() != "25" {
+		t.Fatalf("queued Visa intent = %#v", backend.intent)
+	}
+	if strings.Contains(response.Body.String(), "4111111111111111") || strings.Contains(response.Body.String(), `"cvv"`) {
+		t.Fatalf("Visa response exposed card details: %s", response.Body.String())
+	}
+}
+
 func TestPaymentProviderRoutesFailExplicitlyWhenUnavailable(t *testing.T) {
 	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
 	server, token := paymentRailsTestServer(t, backend)
@@ -293,7 +447,7 @@ func TestPaymentProviderRoutesFailExplicitlyWhenUnavailable(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/payments/bank/link", `{"userId":1,"bankCode":"001","accountNumber":"123"}`},
 		{http.MethodPost, "/api/payments/bank/route-to-mpesa", `{"userId":1,"bankCode":"001","accountNumber":"123","amount":10,"mpesaNumber":"254700000000"}`},
-		{http.MethodPost, "/api/payments/visa/send", `{"userId":1}`},
+		{http.MethodPost, "/api/payments/visa/send", `{"userId":1,"amount":25,"currency":"USD","cardNumber":"4111111111111111","cvv":"123","recipientName":"Ada Lovelace","country":"US"}`},
 		{http.MethodPost, "/api/payments/cex/connect", `{"userId":1,"exchange":"BINANCE","apiKey":"key","apiSecret":"secret"}`},
 		{http.MethodGet, "/api/payments/cex/1/balances", ""},
 		{http.MethodPost, "/api/payments/cex/withdraw", `{"userId":1,"asset":"USDT","amount":1,"mpesaNumber":"254700000000"}`},

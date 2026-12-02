@@ -89,6 +89,29 @@ func TestLoadReadsMpesabaseURLAndProviderSettings(t *testing.T) {
 	}
 }
 
+func TestLoadReadsFlutterwaveAndCEXSettings(t *testing.T) {
+	t.Setenv("FLUTTERWAVE_BASE_URL", "https://private-flutterwave.example.test/v3")
+	t.Setenv("FLUTTERWAVE_SECRET_KEY", "flutterwave-secret")
+	t.Setenv("FLUTTERWAVE_CALLBACK_URL", "https://private-app.example.test/api/payments/webhook/bank")
+	t.Setenv("FLUTTERWAVE_LIVE_MODE", "true")
+	t.Setenv("CEX_LIVE_MODE", "true")
+	t.Setenv("BINANCE_BASE_URL", "https://private-binance.example.test")
+	t.Setenv("BYBIT_BASE_URL", "https://private-bybit.example.test")
+
+	cfg := Load()
+	if cfg.Providers.Flutterwave.BaseURL != "https://private-flutterwave.example.test/v3" ||
+		cfg.Providers.Flutterwave.SecretKey != "flutterwave-secret" ||
+		cfg.Providers.Flutterwave.CallbackURL != "https://private-app.example.test/api/payments/webhook/bank" ||
+		!cfg.Providers.Flutterwave.LiveMode {
+		t.Fatal("Flutterwave settings were not loaded from the environment")
+	}
+	if !cfg.CEX.LiveMode ||
+		cfg.CEX.BinanceBaseURL != "https://private-binance.example.test" ||
+		cfg.CEX.BybitBaseURL != "https://private-bybit.example.test" {
+		t.Fatal("CEX settings were not loaded from the environment")
+	}
+}
+
 func TestSensitiveConfigurationIsNotJSONSerialized(t *testing.T) {
 	cfg := &Config{
 		AdminEmail:          "admin@example.test",
@@ -103,6 +126,12 @@ func TestSensitiveConfigurationIsNotJSONSerialized(t *testing.T) {
 			CallbackURL:    "https://private-callback.example.test",
 		},
 		Providers: ProviderConfig{
+			Flutterwave: FlutterwaveConfig{
+				BaseURL:       "https://private-flutterwave.example.test/v3",
+				SecretKey:     "flutterwave-secret",
+				CallbackURL:   "https://private-callback.example.test/bank",
+				WebhookSecret: "flutterwave-webhook-secret",
+			},
 			AfricaTalking: AfricaTalkingConfig{
 				APIKey:  "sms-secret",
 				BaseURL: "https://private-sms.example.test/messaging",
@@ -119,6 +148,10 @@ func TestSensitiveConfigurationIsNotJSONSerialized(t *testing.T) {
 			Crypto: CryptoConfig{
 				EthereumRPCURL: "https://private-rpc.example.test/key",
 			},
+		},
+		CEX: CEXConfig{
+			BinanceBaseURL: "https://private-binance.example.test",
+			BybitBaseURL:   "https://private-bybit.example.test",
 		},
 		BankCollection: BankCollectionConfig{AccountNumber: "123456789"},
 	}
@@ -144,6 +177,12 @@ func TestSensitiveConfigurationIsNotJSONSerialized(t *testing.T) {
 		"identity-api-key-secret",
 		"https://private-paystack.example.test",
 		"paystack-secret",
+		"https://private-flutterwave.example.test/v3",
+		"flutterwave-secret",
+		"https://private-callback.example.test/bank",
+		"flutterwave-webhook-secret",
+		"https://private-binance.example.test",
+		"https://private-bybit.example.test",
 		"https://private-rpc.example.test/key",
 		"123456789",
 	} {

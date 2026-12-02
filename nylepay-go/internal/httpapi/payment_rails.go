@@ -2,7 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,8 +13,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nyle/nylepay/internal/cex"
 	"github.com/nyle/nylepay/internal/dto"
+	"github.com/nyle/nylepay/internal/flutterwave"
 	"github.com/nyle/nylepay/internal/models"
+	"github.com/nyle/nylepay/internal/mpesa"
 	"github.com/nyle/nylepay/internal/store"
 	"github.com/shopspring/decimal"
 )
@@ -19,6 +25,30 @@ import (
 type paymentRailStore interface {
 	RequestTransferReversal(context.Context, int64, int64, string, string) (map[string]any, error)
 	ProcessPaymentRailCallback(context.Context, []string, string, bool, map[string]any) (bool, error)
+}
+
+var errPaymentCallbackNotConfigured = errors.New("payment callback processing is not configured")
+
+type bankRailProvider interface {
+	ResolveAccount(context.Context, string, string) (string, error)
+	InitiateTransfer(context.Context, flutterwave.TransferRequest) (map[string]any, error)
+}
+
+type bankProviderStore interface {
+	SaveVerifiedBankDetail(context.Context, int64, string, string, string, string) (store.BankDetail, error)
+	CreatePendingBankToMpesa(context.Context, store.BankToMpesaIntent) (models.Transaction, error)
+	RecordBankTransferInitiation(context.Context, string, map[string]any, bool) error
+	ClaimBankToMpesaDispatch(context.Context, string) (models.Transaction, bool, error)
+	CompleteBankToMpesaDispatch(context.Context, int64, string, map[string]any) error
+}
+
+type cexAccountService interface {
+	LinkAccount(context.Context, int64, string, string, string) error
+	AggregatedBalances(context.Context, int64) (map[string]decimal.Decimal, error)
+}
+
+type visaWithdrawalStore interface {
+	QueueVisaWithdrawal(context.Context, store.VisaWithdrawalIntent) (models.Transaction, error)
 }
 
 type paymentRailRecipientStore interface {
@@ -42,7 +72,14 @@ type bankToMpesaRequest struct {
 }
 
 type visaSendRequest struct {
-	UserID int64 `json:"userId"`
+	UserID        int64           `json:"userId"`
+	Amount        decimal.Decimal `json:"amount"`
+	Currency      string          `json:"currency"`
+	Method        string          `json:"method"`
+	CardNumber    string          `json:"cardNumber"`
+	CVV           string          `json:"cvv"`
+	RecipientName string          `json:"recipientName"`
+	Country       string          `json:"country"`
 }
 
 type cexConnectRequest struct {
@@ -65,6 +102,12 @@ func (s *Server) ConfigurePaymentWebhookSecrets(mpesaSecret, bankSecret string) 
 	s.bankWebhookSecret = strings.TrimSpace(bankSecret)
 }
 
+func (s *Server) ConfigurePaymentRailServices(bankProvider bankRailProvider, cexService cexAccountService, callbackURL string) {
+	s.bankProvider = bankProvider
+	s.cexService = cexService
+	s.bankCallbackURL = strings.TrimSpace(callbackURL)
+}
+
 func (s *Server) linkBank(w http.ResponseWriter, r *http.Request) {
 	var request bankLinkRequest
 	if !decodeBody(w, r, &request) {
@@ -78,7 +121,37 @@ func (s *Server) linkBank(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Bank code and account number are required")
 		return
 	}
-	writeError(w, http.StatusServiceUnavailable, "Bank account verification is not configured")
+	bankCode := strings.TrimSpace(request.BankCode)
+	accountNumber := strings.TrimSpace(request.AccountNumber)
+	backend, storeOK := s.backend.(bankProviderStore)
+	if s.bankProvider == nil || !storeOK {
+		writeError(w, http.StatusServiceUnavailable, "Bank account verification is not configured")
+		return
+	}
+	accountName, err := s.bankProvider.ResolveAccount(r.Context(), accountNumber, bankCode)
+	if err != nil {
+		writeError(w, flutterwave.HTTPStatus(err), "Unable to verify bank account")
+		return
+	}
+	bankName := strings.TrimSpace(request.BankName)
+	if bankName == "" {
+		bankName = strings.TrimSpace(request.BankCode)
+	}
+	detail, err := backend.SaveVerifiedBankDetail(
+		r.Context(), request.UserID, bankName, bankCode, accountNumber, accountName,
+	)
+	if err != nil {
+		writeFinancialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dto.Ok("Bank account verified and linked", map[string]any{
+		"id":            detail.ID,
+		"bankName":      detail.BankName,
+		"bankCode":      detail.BankCode,
+		"accountNumber": maskAccountNumber(detail.AccountNumber),
+		"accountName":   detail.AccountName,
+		"status":        "VERIFIED",
+	}))
 }
 
 func (s *Server) routeBankToMpesa(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +169,69 @@ func (s *Server) routeBankToMpesa(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Bank details, a valid M-Pesa number, and a positive amount are required")
 		return
 	}
-	writeError(w, http.StatusServiceUnavailable, "Bank-to-M-Pesa routing is not configured")
+	bankCode := strings.TrimSpace(request.BankCode)
+	accountNumber := strings.TrimSpace(request.AccountNumber)
+	phone, err := mpesa.NormalizePhoneNumber(request.MpesaNumber)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid M-Pesa number")
+		return
+	}
+	_, providerOK := s.mpesa.(mpesaB2CProvider)
+	backend, storeOK := s.backend.(bankProviderStore)
+	if s.bankProvider == nil || !providerOK || !storeOK || s.bankCallbackURL == "" {
+		writeError(w, http.StatusServiceUnavailable, "Bank-to-M-Pesa routing is not configured")
+		return
+	}
+	reference, err := newBankRouteReference()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Unable to create bank transfer reference")
+		return
+	}
+	transaction, err := backend.CreatePendingBankToMpesa(r.Context(), store.BankToMpesaIntent{
+		UserID:        request.UserID,
+		Amount:        request.Amount,
+		Reference:     reference,
+		BankCode:      bankCode,
+		AccountNumber: accountNumber,
+		MpesaNumber:   phone,
+	})
+	if err != nil {
+		writeFinancialError(w, err)
+		return
+	}
+	response, transferErr := s.bankProvider.InitiateTransfer(r.Context(), flutterwave.TransferRequest{
+		AccountNumber: accountNumber,
+		BankCode:      bankCode,
+		Amount:        request.Amount,
+		Currency:      "KSH",
+		Narration:     "NylePay Routing to M-Pesa",
+		Reference:     reference,
+		CallbackURL:   s.bankCallbackURL,
+	})
+	definitiveFailure := flutterwave.IsDefinitiveFailure(transferErr)
+	recordErr := backend.RecordBankTransferInitiation(r.Context(), reference, response, definitiveFailure)
+	if transferErr != nil || recordErr != nil {
+		if definitiveFailure {
+			writeError(w, flutterwave.HTTPStatus(transferErr), "Bank provider could not accept the transfer request")
+			return
+		}
+		writeJSON(w, http.StatusAccepted, dto.Ok("Bank transfer request is pending confirmation. Do not retry with a new request.", map[string]any{
+			"transactionId":   transaction.ID,
+			"transactionCode": transaction.TransactionCode,
+			"reference":       reference,
+			"status":          "PENDING",
+		}))
+		return
+	}
+	providerID, providerReference := flutterwave.ReferenceFromResponse(response)
+	writeJSON(w, http.StatusAccepted, dto.Ok("Bank to M-Pesa move initiated. Waiting for bank confirmation.", map[string]any{
+		"transactionId":     transaction.ID,
+		"transactionCode":   transaction.TransactionCode,
+		"reference":         reference,
+		"providerId":        providerID,
+		"providerReference": providerReference,
+		"status":            "PENDING",
+	}))
 }
 
 func (s *Server) visaSend(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +242,63 @@ func (s *Server) visaSend(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePaymentUser(w, r, request.UserID) {
 		return
 	}
-	writeError(w, http.StatusServiceUnavailable, "Visa transfers are not configured")
+	method := strings.ToUpper(strings.TrimSpace(request.Method))
+	if method == "" {
+		method = "VISA_DIRECT"
+	}
+	if method != "VISA_DIRECT" {
+		writeError(w, http.StatusBadRequest, "Unsupported card transfer method")
+		return
+	}
+	cardNumber := digitsOnly(request.CardNumber)
+	cvv := digitsOnly(request.CVV)
+	if len(cardNumber) != 16 {
+		writeError(w, http.StatusBadRequest, "Card number must be 16 digits")
+		return
+	}
+	if len(cvv) < 3 || len(cvv) > 4 {
+		writeError(w, http.StatusBadRequest, "Card CVV must be 3 or 4 digits")
+		return
+	}
+	if strings.TrimSpace(request.RecipientName) == "" || strings.TrimSpace(request.Country) == "" ||
+		request.Amount.Sign() <= 0 {
+		writeError(w, http.StatusBadRequest, "Amount, recipient name, and country are required")
+		return
+	}
+	currency := strings.ToUpper(strings.TrimSpace(request.Currency))
+	if currency == "" {
+		currency = "USD"
+	}
+	request.CardNumber, request.CVV = "", ""
+	backend, ok := s.backend.(visaWithdrawalStore)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "Visa transfers are not configured")
+		return
+	}
+	transaction, err := backend.QueueVisaWithdrawal(r.Context(), store.VisaWithdrawalIntent{
+		UserID:        request.UserID,
+		Amount:        request.Amount,
+		Currency:      currency,
+		RecipientName: request.RecipientName,
+		Country:       request.Country,
+		CardLast4:     cardNumber[len(cardNumber)-4:],
+	})
+	if err != nil {
+		writeFinancialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dto.Ok("VISA transfer queued. Transaction Code: "+transaction.TransactionCode, map[string]any{
+		"transactionId":   transaction.ID,
+		"transactionCode": transaction.TransactionCode,
+		"provider":        "VISA",
+		"recipientName":   request.RecipientName,
+		"cardLast4":       cardNumber[len(cardNumber)-4:],
+		"country":         request.Country,
+		"amount":          request.Amount,
+		"currency":        currency,
+		"status":          transaction.Status,
+		"message":         "Card transfer is queued in NylePay. Live settlement depends on provider activation.",
+	}))
 }
 
 func (s *Server) paymentTransfer(w http.ResponseWriter, r *http.Request) {
@@ -267,7 +458,12 @@ func (s *Server) mpesaB2BWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid B2B callback", http.StatusBadRequest)
 		return
 	}
-	s.processPaymentCallback(w, r, []string{conversationID, originatorID}, "MPESA_B2B", code == 0, payload)
+	processed, err := s.processPaymentCallback(r, []string{conversationID, originatorID}, "MPESA_B2B", code == 0, payload)
+	if err != nil {
+		writePaymentCallbackError(w, err)
+		return
+	}
+	writePaymentCallbackResult(w, processed)
 }
 
 func (s *Server) verifyMpesaB2BCallback(w http.ResponseWriter, r *http.Request) bool {
@@ -302,35 +498,74 @@ func (s *Server) bankWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	switch status {
 	case "successful", "success", "completed":
-		s.processPaymentCallback(w, r, []string{reference}, "BANK", true, payload)
+		processed, err := s.processPaymentCallback(r, []string{reference}, "BANK", true, payload)
+		if err != nil {
+			writePaymentCallbackError(w, err)
+			return
+		}
+		if err := s.dispatchBankToMpesa(r, reference); err != nil {
+			http.Error(w, "Unable to process bank-to-M-Pesa route", http.StatusInternalServerError)
+			return
+		}
+		writePaymentCallbackResult(w, processed)
 	case "failed", "error", "cancelled", "canceled":
-		s.processPaymentCallback(w, r, []string{reference}, "BANK", false, payload)
+		processed, err := s.processPaymentCallback(r, []string{reference}, "BANK", false, payload)
+		if err != nil {
+			writePaymentCallbackError(w, err)
+			return
+		}
+		writePaymentCallbackResult(w, processed)
 	default:
 		http.Error(w, "Bank callback status is not final", http.StatusBadRequest)
 	}
 }
 
-func (s *Server) processPaymentCallback(w http.ResponseWriter, r *http.Request, references []string, provider string, success bool, details map[string]any) {
+func (s *Server) processPaymentCallback(r *http.Request, references []string, provider string, success bool, details map[string]any) (bool, error) {
 	backend, ok := s.backend.(paymentRailStore)
 	if !ok {
-		http.Error(w, "Payment callback processing is not configured", http.StatusServiceUnavailable)
-		return
+		return false, errPaymentCallbackNotConfigured
 	}
-	processed, err := backend.ProcessPaymentRailCallback(r.Context(), references, provider, success, details)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "No matching payment transaction", http.StatusNotFound)
-			return
+	return backend.ProcessPaymentRailCallback(r.Context(), references, provider, success, details)
+}
+
+func (s *Server) dispatchBankToMpesa(r *http.Request, reference string) error {
+	provider, providerOK := s.mpesa.(mpesaB2CProvider)
+	backend, storeOK := s.backend.(bankProviderStore)
+	if !providerOK || !storeOK {
+		return nil
+	}
+	transaction, claimed, err := backend.ClaimBankToMpesaDispatch(r.Context(), reference)
+	if err != nil || !claimed {
+		return err
+	}
+	metadata := make(map[string]any)
+	if err := json.Unmarshal([]byte(transaction.Metadata), &metadata); err != nil {
+		return backend.CompleteBankToMpesaDispatch(r.Context(), transaction.ID, "UNKNOWN", map[string]any{
+			"reason": "routing metadata could not be decoded",
+		})
+	}
+	phone := strings.TrimSpace(fmt.Sprint(metadata["mpesaNumber"]))
+	if phone == "" || phone == "<nil>" {
+		return backend.CompleteBankToMpesaDispatch(r.Context(), transaction.ID, "UNKNOWN", map[string]any{
+			"reason": "M-Pesa destination is missing",
+		})
+	}
+	response, dispatchErr := provider.InitiateB2C(r.Context(), phone, transaction.Amount, "NylePay Bank->M-Pesa")
+	if dispatchErr != nil {
+		status := "UNKNOWN"
+		if mpesa.IsDefinitiveB2CFailure(dispatchErr) {
+			status = "REJECTED"
 		}
-		http.Error(w, "Unable to process payment callback", http.StatusInternalServerError)
-		return
+		return backend.CompleteBankToMpesaDispatch(r.Context(), transaction.ID, status, map[string]any{
+			"reason": "M-Pesa provider did not confirm dispatch",
+		})
 	}
-	if !processed {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("Callback already processed"))
-		return
+	if responseCode := mpesaString(response["ResponseCode"]); responseCode != "" && responseCode != "0" {
+		return backend.CompleteBankToMpesaDispatch(r.Context(), transaction.ID, "REJECTED", map[string]any{
+			"reason": "M-Pesa provider rejected dispatch",
+		})
 	}
-	writeText(w, http.StatusOK, "Callback processed successfully")
+	return backend.CompleteBankToMpesaDispatch(r.Context(), transaction.ID, "SUBMITTED", response)
 }
 
 func (s *Server) connectCEX(w http.ResponseWriter, r *http.Request) {
@@ -348,7 +583,28 @@ func (s *Server) connectCEX(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Exchange, API key, and API secret are required")
 		return
 	}
-	writeError(w, http.StatusServiceUnavailable, "Exchange account linking is not configured")
+	if s.cexService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Exchange account linking is not configured")
+		return
+	}
+	err := s.cexService.LinkAccount(
+		r.Context(), request.UserID, request.Exchange, request.APIKey, request.APISecret,
+	)
+	request.APIKey, request.APISecret = "", ""
+	if err != nil {
+		switch {
+		case errors.Is(err, cex.ErrUnavailable):
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+		case errors.Is(err, cex.ErrUnsupported):
+			writeError(w, http.StatusBadRequest, "Unsupported exchange")
+		case errors.Is(err, cex.ErrInvalidCredential):
+			writeError(w, http.StatusBadRequest, "Exchange API credentials could not be verified")
+		default:
+			writeError(w, http.StatusBadGateway, "Unable to link exchange account")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, dto.Ok[any]("Successfully linked "+strings.ToUpper(request.Exchange)+" account", nil))
 }
 
 func (s *Server) cexBalances(w http.ResponseWriter, r *http.Request) {
@@ -360,7 +616,20 @@ func (s *Server) cexBalances(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePaymentUser(w, r, userID) {
 		return
 	}
-	writeError(w, http.StatusServiceUnavailable, "Exchange balances are not configured")
+	if s.cexService == nil {
+		writeError(w, http.StatusServiceUnavailable, "Exchange balances are not configured")
+		return
+	}
+	balances, err := s.cexService.AggregatedBalances(r.Context(), userID)
+	if err != nil {
+		if errors.Is(err, cex.ErrUnavailable) {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadGateway, "Unable to retrieve exchange balances")
+		return
+	}
+	writeJSON(w, http.StatusOK, dto.Ok("Balances fetched successfully", balances))
 }
 
 func (s *Server) cexWithdraw(w http.ResponseWriter, r *http.Request) {
@@ -376,7 +645,7 @@ func (s *Server) cexWithdraw(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Asset, M-Pesa number, and a positive amount are required")
 		return
 	}
-	writeError(w, http.StatusServiceUnavailable, "Exchange withdrawals are not configured")
+	writeError(w, http.StatusServiceUnavailable, "CEX-to-M-Pesa withdrawals remain disabled; Java does not complete the M-Pesa payout")
 }
 
 func (s *Server) requirePaymentUser(w http.ResponseWriter, r *http.Request, requestedID int64) bool {
@@ -426,4 +695,51 @@ func firstPaymentValue(payload map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+func writePaymentCallbackError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "No matching payment transaction", http.StatusNotFound)
+		return
+	}
+	if errors.Is(err, errPaymentCallbackNotConfigured) {
+		http.Error(w, "Payment callback processing is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	http.Error(w, "Unable to process payment callback", http.StatusInternalServerError)
+}
+
+func writePaymentCallbackResult(w http.ResponseWriter, processed bool) {
+	if !processed {
+		writeText(w, http.StatusOK, "Callback already processed")
+		return
+	}
+	writeText(w, http.StatusOK, "Callback processed successfully")
+}
+
+func newBankRouteReference() (string, error) {
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	return "BANK2MPESA_" + hex.EncodeToString(random), nil
+}
+
+func maskAccountNumber(account string) string {
+	account = strings.TrimSpace(account)
+	if len(account) <= 4 {
+		return strings.Repeat("*", len(account))
+	}
+	return strings.Repeat("*", len(account)-4) + account[len(account)-4:]
+}
+
+func digitsOnly(value string) string {
+	var digits strings.Builder
+	digits.Grow(len(value))
+	for _, character := range value {
+		if character >= '0' && character <= '9' {
+			digits.WriteRune(character)
+		}
+	}
+	return digits.String()
 }

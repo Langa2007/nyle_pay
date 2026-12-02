@@ -152,6 +152,29 @@ CREATE TABLE IF NOT EXISTS crypto_wallets (
     CONSTRAINT uq_crypto_wallet_user_chain UNIQUE (user_id, chain)
 );
 CREATE INDEX IF NOT EXISTS idx_crypto_wallets_address ON crypto_wallets (LOWER(address));
+CREATE TABLE IF NOT EXISTS user_bank_details (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    bank_name VARCHAR(255) NOT NULL,
+    bank_code VARCHAR(64) NOT NULL,
+    account_number VARCHAR(64) NOT NULL,
+    account_name VARCHAR(255) NOT NULL,
+    verification_status VARCHAR(32) NOT NULL DEFAULT 'VERIFIED',
+    verified_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (user_id, bank_code, account_number)
+);
+CREATE INDEX IF NOT EXISTS idx_user_bank_details_user ON user_bank_details(user_id, verified_at DESC);
+CREATE TABLE IF NOT EXISTS user_exchange_keys (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    exchange_name VARCHAR(32) NOT NULL,
+    encrypted_api_key VARCHAR(2048) NOT NULL,
+    encrypted_api_secret VARCHAR(2048) NOT NULL,
+    linked_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (user_id, exchange_name)
+);
+CREATE INDEX IF NOT EXISTS idx_user_exchange_keys_user ON user_exchange_keys(user_id);
 CREATE TABLE IF NOT EXISTS merchants (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
