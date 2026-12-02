@@ -88,3 +88,45 @@ func TestWelcomeTemplateEscapesUserSuppliedName(t *testing.T) {
 		t.Fatalf("welcome template did not escape the user's name: %s", body)
 	}
 }
+
+func TestAccountSecurityEmailTemplatesEscapeDynamicContent(t *testing.T) {
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			HTML string `json:"html"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, payload.HTML)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+
+	client := NewResendClient(config.ResendConfig{
+		APIKey: "test-api-key", FromEmail: "nylepay@example.test", BaseURL: server.URL,
+	}, server.Client())
+	if err := client.SendBusinessAccessVerification(context.Background(), "user@example.test",
+		`<script>alert(1)</script>`, "123456"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SendPasswordReset(context.Background(), "user@example.test",
+		`<script>alert(1)</script>`, "https://business.example.test/reset?token=abc&source=email"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SendSecurityCode(context.Background(), "user@example.test",
+		`<script>alert(1)</script>`, "profile update", "654321"); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 3 {
+		t.Fatalf("expected 3 security emails, got %d", len(bodies))
+	}
+	for _, body := range bodies {
+		if strings.Contains(body, "<script>") || !strings.Contains(body, "&lt;script&gt;") {
+			t.Fatalf("dynamic email content was not escaped: %s", body)
+		}
+	}
+	if !strings.Contains(bodies[1], "https://business.example.test/reset?token=abc&amp;source=email") {
+		t.Fatalf("reset link was not safely rendered: %s", bodies[1])
+	}
+}

@@ -100,6 +100,54 @@ func (c *ResendClient) SendWelcome(ctx context.Context, to, fullName string) err
 	return c.Send(ctx, to, "Welcome to NylePay", body.String())
 }
 
+func (c *ResendClient) SendBusinessAccessVerification(ctx context.Context, to, fullName, code string) error {
+	const bodyTemplate = `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto">
+<h1>NylePay Business verification</h1>
+<p>Hi {{.Name}},</p>
+<p>Your verification code is <strong>{{.Code}}</strong>.</p>
+<p>This code expires in 10 minutes.</p>
+</div>`
+	return c.sendTemplate(ctx, to, "Your NylePay Business verification code", bodyTemplate, map[string]string{
+		"Name": fullName, "Code": code,
+	})
+}
+
+func (c *ResendClient) SendPasswordReset(ctx context.Context, to, fullName, resetURL string) error {
+	const bodyTemplate = `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto">
+<h1>Password reset</h1>
+<p>Hi {{.Name}},</p>
+<p>Use this link to reset your NylePay password. It expires in 20 minutes.</p>
+<p><a href="{{.URL}}">Reset password</a></p>
+</div>`
+	return c.sendTemplate(ctx, to, "NylePay password reset", bodyTemplate, map[string]string{
+		"Name": fullName, "URL": resetURL,
+	})
+}
+
+func (c *ResendClient) SendSecurityCode(ctx context.Context, to, fullName, purpose, code string) error {
+	const bodyTemplate = `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto">
+<h1>NylePay security code</h1>
+<p>Hi {{.Name}},</p>
+<p>Your code for {{.Purpose}} is <strong>{{.Code}}</strong>.</p>
+<p>This code expires in 5 minutes. If you did not request it, secure your account.</p>
+</div>`
+	return c.sendTemplate(ctx, to, "NylePay security code", bodyTemplate, map[string]string{
+		"Name": fullName, "Purpose": purpose, "Code": code,
+	})
+}
+
+func (c *ResendClient) sendTemplate(ctx context.Context, to, subject, source string, data any) error {
+	tmpl, err := template.New("email").Parse(source)
+	if err != nil {
+		return errors.New("email template is invalid")
+	}
+	var body bytes.Buffer
+	if err := tmpl.Execute(&body, data); err != nil {
+		return errors.New("email template could not be rendered")
+	}
+	return c.Send(ctx, to, subject, body.String())
+}
+
 func validateBaseURL(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {

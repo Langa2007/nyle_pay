@@ -59,6 +59,9 @@ func TestLoadReadsMpesabaseURLAndProviderSettings(t *testing.T) {
 	t.Setenv("MPESA_CONSUMER_KEY", "mpesa-consumer-key")
 	t.Setenv("AIRTEL_MONEY_BASE_URL", "https://private-airtel.example.test")
 	t.Setenv("AIRTEL_MONEY_CLIENT_SECRET", "airtel-client-secret")
+	t.Setenv("AFRICASTALKING_API_KEY", "sms-api-key")
+	t.Setenv("AFRICASTALKING_USERNAME", "nylepay")
+	t.Setenv("AFRICASTALKING_BASE_URL", "https://sms.example.test/messaging")
 
 	cfg := Load()
 	if cfg.Mpesa.BaseURL != "https://private-mpesa.example.test/api" ||
@@ -68,6 +71,11 @@ func TestLoadReadsMpesabaseURLAndProviderSettings(t *testing.T) {
 	if cfg.Providers.AirtelMoney.BaseURL != "https://private-airtel.example.test" ||
 		cfg.Providers.AirtelMoney.ClientSecret != "airtel-client-secret" {
 		t.Fatal("Airtel Money configuration was not loaded from the environment")
+	}
+	if cfg.Providers.AfricaTalking.APIKey != "sms-api-key" ||
+		cfg.Providers.AfricaTalking.Username != "nylepay" ||
+		cfg.Providers.AfricaTalking.BaseURL != "https://sms.example.test/messaging" {
+		t.Fatal("Africa's Talking configuration was not loaded from the environment")
 	}
 }
 
@@ -85,6 +93,10 @@ func TestSensitiveConfigurationIsNotJSONSerialized(t *testing.T) {
 			CallbackURL:    "https://private-callback.example.test",
 		},
 		Providers: ProviderConfig{
+			AfricaTalking: AfricaTalkingConfig{
+				APIKey: "sms-secret",
+				BaseURL: "https://private-sms.example.test/messaging",
+			},
 			Paystack: PaystackConfig{
 				BaseURL:   "https://private-paystack.example.test",
 				SecretKey: "paystack-secret",
@@ -110,6 +122,8 @@ func TestSensitiveConfigurationIsNotJSONSerialized(t *testing.T) {
 		"https://private-mpesa.example.test",
 		"mpesa-secret",
 		"https://private-callback.example.test",
+		"sms-secret",
+		"https://private-sms.example.test/messaging",
 		"https://private-paystack.example.test",
 		"paystack-secret",
 		"https://private-rpc.example.test/key",

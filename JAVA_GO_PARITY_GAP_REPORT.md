@@ -1,0 +1,305 @@
+# Java-to-Go Backend Parity: Remaining Gaps
+
+**Purpose:** inventory Java backend functionality that is still absent or only partially implemented in `nylepay-go`. This report is intentionally focused on gaps; it is not a feature specification or a list of already-ported functionality.
+
+## Executive finding
+
+**Do not delete the Java source if the Go backend is expected to replace it with feature parity.**
+
+At the time of this comparison:
+
+- Java registers **110 method-level controller routes** across 20 controllers.
+- Go registers **33 `/api/...` routes** (plus `GET /healthz`).
+- Matching by HTTP method and route pattern, **77 Java API routes remain absent from Go**.
+- One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
+- Route matching alone does not establish request/response or business-rule parity for the 32 other matching routes.
+
+The Java Airtel Money and PesaLink route adapters contain sandbox behavior and explicitly do not provide a live adapter when live mode is enabled. Their existence in Java should not be treated as proof that production provider behavior is already complete.
+
+## Completed from this report
+
+### Authentication and account security — DONE (9/9 routes)
+
+| Method | Java route | Go status |
+|---|---|---|
+| POST | `/api/auth/business-access/request` | Done |
+| POST | `/api/auth/business-access/confirm` | Done |
+| POST | `/api/auth/verify-mpesa` | Done |
+| POST | `/api/auth/forgot-password` | Done |
+| POST | `/api/auth/reset-password` | Done |
+| POST | `/api/auth/otp/request` | Done |
+| POST | `/api/auth/otp/verify` | Done |
+| POST | `/api/auth/otp/enable` | Done |
+| POST | `/api/auth/otp/disable` | Done |
+
+Implemented with durable, expiring, one-time challenges; authenticated ownership checks for account operations; password-reset token hashing; email verification and reset delivery; M-Pesa SMS verification; OTP rate/attempt limits; and OTP-gated login when 2FA is enabled.
+
+## Remaining missing API routes
+
+`{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
+
+### User identity and wallet — 3
+
+| Method | Java route |
+|---|---|
+| POST | `/api/users/{userId}/crypto-wallet` |
+| POST | `/api/users/{userId}/verify-identity` |
+| POST | `/api/wallet/create-crypto/{userId}` |
+
+### Business access — 3
+
+| Method | Java route |
+|---|---|
+| GET | `/api/business/me` |
+| GET | `/api/business/sandbox-keys` |
+| POST | `/api/business/register` |
+
+### KYC — 3
+
+| Method | Java route |
+|---|---|
+| GET | `/api/kyc/status` |
+| POST | `/api/kyc/submit` |
+| POST | `/api/kyc/webhook` |
+
+### Administration and compliance — 16
+
+| Method | Java route |
+|---|---|
+| GET | `/api/admin/metrics` |
+| GET | `/api/admin/transactions` |
+| PUT | `/api/admin/transactions/{id}/status` |
+| POST | `/api/admin/transactions/{id}/reversal/resolve` |
+| GET | `/api/admin/users` |
+| GET | `/api/admin/users/{userId}` |
+| GET | `/api/admin/users/search` |
+| POST | `/api/admin/users/gdpr-erasure` |
+| GET | `/api/admin/transaction-record` |
+| GET | `/api/admin/merchants/metrics` |
+| GET | `/api/admin/merchants` |
+| GET | `/api/admin/merchants/{merchantId}` |
+| POST | `/api/admin/merchants/{merchantId}/approval` |
+| POST | `/api/admin/users/{userId}/legal-hold` |
+| GET | `/api/admin/webhooks/failed` |
+| POST | `/api/admin/webhooks/{id}/retry` |
+
+### Merchant and checkout — 11
+
+| Method | Java route |
+|---|---|
+| POST | `/api/merchant/register` |
+| GET | `/api/merchant/profile` |
+| POST | `/api/merchant/payment-link` |
+| GET | `/api/merchant/payments` |
+| POST | `/api/merchant/refund` |
+| POST | `/api/merchant/settlement-account` |
+| POST | `/api/merchant/activate/{merchantId}` |
+| GET | `/api/merchant/pay/{reference}` |
+| POST | `/api/merchant/pay/{reference}/initiate` |
+| GET | `/api/merchant/pay/{reference}/status` |
+| GET | `/checkout/{reference}` |
+
+### Versioned merchant API — 3
+
+| Method | Java route |
+|---|---|
+| GET | `/api/v1/merchant/balance` |
+| POST | `/api/v1/merchant/charges` |
+| POST | `/api/v1/merchant/transfers` |
+
+### Payment rails and provider operations — 11
+
+| Method | Java route |
+|---|---|
+| POST | `/api/payments/bank/link` |
+| POST | `/api/payments/bank/route-to-mpesa` |
+| POST | `/api/payments/visa/send` |
+| POST | `/api/payments/transfer` |
+| POST | `/api/payments/transactions/{id}/reversal-requests` |
+| POST | `/api/payments/convert` |
+| POST | `/api/payments/webhook/mpesa/b2b` |
+| POST | `/api/payments/webhook/bank` |
+| POST | `/api/payments/cex/connect` |
+| GET | `/api/payments/cex/{userId}/balances` |
+| POST | `/api/payments/cex/withdraw` |
+
+### Local M-Pesa payments — 4
+
+| Method | Java route |
+|---|---|
+| POST | `/api/payments/local/till` |
+| POST | `/api/payments/local/paybill` |
+| POST | `/api/payments/local/pochi` |
+| POST | `/api/payments/local/send` |
+
+### Cards — 5
+
+| Method | Java route |
+|---|---|
+| POST | `/api/card/paystack/initiate` |
+| POST | `/api/card/stripe/initiate` |
+| POST | `/api/card/webhook/paystack` |
+| POST | `/api/card/webhook/stripe` |
+| GET | `/api/card/paystack/verify/{reference}` |
+
+### Crypto and on-chain — 8
+
+| Method | Java route |
+|---|---|
+| GET | `/api/crypto/deposit-address` |
+| POST | `/api/crypto/swap` |
+| POST | `/api/crypto/withdraw-to-cex` |
+| POST | `/api/crypto/webhook/deposit` |
+| POST | `/api/crypto/deposit/{txHash}/confirm` |
+| POST | `/api/crypto/withdraw/initiate` |
+| POST | `/api/crypto/withdraw/{transactionId}/confirm` |
+| GET | `/api/crypto/withdraw/{transactionId}/status` |
+
+### Centralized exchanges — 3
+
+| Method | Java route |
+|---|---|
+| POST | `/api/cex/link` |
+| GET | `/api/cex/balances` |
+| POST | `/api/cex/withdraw` |
+
+### Exchange — 2
+
+| Method | Java route |
+|---|---|
+| GET | `/api/exchange/rate` |
+| POST | `/api/exchange/swap` |
+
+### Routing — 4
+
+| Method | Java route |
+|---|---|
+| POST | `/api/routes/quote` |
+| POST | `/api/routes/execute` |
+| GET | `/api/routes/capabilities` |
+| GET | `/api/routes/{routeId}` |
+
+### Sandbox — 1
+
+| Method | Java route |
+|---|---|
+| GET | `/api/sandbox/health` |
+
+**Total remaining absent routes: 77.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
+
+## Partial route behavior
+
+### `POST /api/payments/withdraw`
+
+The Go route invokes the M-Pesa withdrawal handler. It does not implement the broader Java payment-controller withdrawal behavior across the other supported methods/rails. Treat this API as **partial**, not as Java-equivalent.
+
+The other 23 overlapping method/path pairs are only route-level matches. Their behavioral parity (validation, response shape, state changes, provider behavior, and error handling) still needs endpoint-by-endpoint verification before Java can be removed.
+
+## Missing or incomplete service functions
+
+The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP, email, and PostgreSQL packages, but no equivalent service packages for the domains below. A matching configuration struct or Go model is not a service implementation.
+
+### Authentication, identity, and email
+
+- **OTP/2FA (`OtpService`)**: request, verification, enable/disable, rate limits, and login challenge are implemented. Java's `requiresOtp` helper has no callers in Java controllers, so it has no separate route behavior to port.
+- **Account recovery and verification**: business-access request/confirmation, password reset, and M-Pesa verification are implemented. Other identity/KYC verification flows remain absent.
+- **KYC/AML (`KycService`, `AmlScreeningService`)**: `submitKyc`, `processKycWebhook`, `getKycStatus`, `canTransact`, and `screenTransaction`, including identity-provider calls and risk decisions.
+- **Email notifications (`EmailService`)**: transaction notifications remain absent. Go Resend now handles registration welcome email, business-access verification, password reset, and security codes.
+
+### Routing, FX, and banking
+
+- **Route quote/execution (`RouteQuoteService`, `RouteExecutionService`)**: `quote`, `normalizeRail`, `normalizeAsset`, `normalizeCountry`, and `execute`, including route status lookup.
+- **Fees (`RouteFeePolicy`)**: `quote`, `calculate`, and `getPercent` by rail, currency, and merchant.
+- **Provider adapters**: `AirtelMoneyRoutingService.collect`/`payout`, `PesaLinkRoutingService.payout`, and `PayPalRoutingService.createCheckoutOrder`/`payout`. Java's Airtel Money and PesaLink live-mode adapters are themselves stubs, as noted above.
+- **Cross-rail movement (`ExchangeRoutingService`)**: `moveBankToMpesa` and `moveCexToBank`.
+- **FX service (`FxRateService`)**: live `getRate` behavior and scheduled rate refresh/caching. Go's conversion route is not a substitute for this Java service without behavioral verification.
+- **Bank transfer (`BankTransferService`)**: `initiateLocalBankTransfer` and `resolveAccount`, backed in Java by Flutterwave.
+- **Flutterwave provider (`services/providers/FlutterwaveService`)**: transfer initiation, account resolution, and webhook-signature verification are not implemented in Go. Go Flutterwave configuration fields alone do not provide these operations.
+
+### Payments, cards, crypto, and exchanges
+
+- **Card processing**: `CardPaymentService.initiatePaystackDeposit`, `initiateStripeDeposit`, `processPaystackPaymentSuccess`, and `processStripePaymentSuccess`; Paystack `initializeTransaction`, `verifyTransaction`, `refund`, and `verifyWebhookSignature`; Stripe `createPaymentIntent`, `refund`, and `verifyWebhook`.
+- **Crypto exchange (`CryptoExchangeService`)**: `processIncomingDeposit`, `getOrCreateDepositAddress`, `withdrawToExternal`, `getExchangeRate`, and `swapCrypto`.
+- **CEX integrations**: Binance/Bybit API clients and provider implementations, including `verifyConnection`, `fetchBalances`, `placeMarketOrder`, `sellToFiat`, `withdrawOnChain`, and `externalWithdraw`; `CexRoutingService.linkAccount`, `getAggregatedBalances`, and `autoRouteToMpesa`.
+- **On-chain operations (`OnChainDepositService`, `OnChainWithdrawalService`)**: `verifyWebhookSignature`, `recordIncomingDeposit`, `finaliseDeposit`, `initiateWithdrawal`, and `confirmAndDispatch`.
+- **Expanded M-Pesa service operations**: `registerURLs`, `simulateC2B`, `getAccountBalance`, `payToTill`, `payToPaybill`, `payToPochi`, `validateCallback`, `extractTransactionDetails`, and `extractDisbursementDetails` are not exposed by Go routes.
+
+### Merchants, audit, administration, and fraud
+
+- **Merchant lifecycle (`MerchantService`)**: `registerMerchant`, `getOrCreateSandboxWorkspace`, `registerOrUpdateBusiness`, `createPaymentLink`, merchant session queries, and `activateMerchant`.
+- **Refunds and settlements (`RefundService`, `SettlementService`)**: `initiateRefund`, `processPendingSettlements`, `settleMerchantRealTime`, and `settle`.
+- **Merchant webhooks (`WebhookDeliveryService`)**: `deliverPaymentSuccess`, `deliverRefundSuccess`, `retryFailedDeliveries`, `adminRetry`, and `getFailedDeliveries`, including failed-delivery persistence and scheduled retries.
+- **Administration (`AdminService`)**: `getDashboardMetrics`, paginated transaction/user/merchant queries, user/merchant detail, privacy-safe search, transaction-record lookup, `eraseUserForGdpr`, merchant approval, and legal-hold workflows.
+- **Fraud checks (`AntiFraudService`)**: `checkTransaction`, `checkTransactionWithBeneficiary`, and `checkWithdrawal`, including velocity/daily-limit/rapid-fire checks, beneficiary and location signals, soft flags, and fraud blocking.
+- **Audit logging (`AuditLogService`)**: event/login/fraud/payment/KYC/admin-action logging; `getUserAuditLog`, `getRecentFraudAlerts`, `exportUserAuditTrail`, `countRecentFailedLogins`, and `countIpEvents`.
+
+### Transaction maintenance and operational behavior
+
+- **Stale transaction sweeper (`TransactionMaintenanceService`)**: scheduled provider-specific expiration, withdrawal refunds, and audit events (`expireStaleTransactions`, `expire`).
+- **Scheduled jobs**: Java refreshes FX rates every five minutes, expires stale transactions every 30 minutes, and retries failed merchant webhooks on a schedule. These jobs are not present in the Go backend.
+- **Asynchronous workflows**: Java uses async execution for email, audit, and webhook delivery. Corresponding complete Go workflows, persistence, retry, and failure handling are not implemented.
+
+### Java service-class inventory
+
+This accounts for all **42 Java service-layer source files**. "Core counterpart" means Go has some related functionality; it does not assert method-for-method parity.
+
+| Java package | Java service classes | Go status |
+|---|---|---|
+| Core services | `AdminService`, `AntiFraudService`, `AuditLogService`, `BankTransferService`, `BinanceApiClient`, `CryptoExchangeService`, `FxRateService`, `TransactionMaintenanceService` | No equivalent service implementation |
+| Core services | `OtpService` | Core OTP and 2FA flows implemented; payment-operation enforcement remains absent |
+| Core services | `EmailService` | Partial: welcome, business verification, reset, and OTP email are wired; transaction notifications remain absent |
+| Core services | `MpesaService` | Partial: core M-Pesa deposit/withdrawal and M-Pesa number verification exist; additional Java operations are listed above |
+| Core services | `AuthenticatedUserResolver`, `CustomUserDetailsService`, `JwtService` | Related user lookup/auth/token functions exist in Go handlers/auth; full behavior parity has not been established |
+| Core services | `TransactionService`, `UserService`, `WalletService` | Partial: basic transaction, user, and wallet paths exist; the workflows and functions listed in this report are missing |
+| `services/routing` | `AirtelMoneyRoutingService`, `ExchangeRoutingService`, `PayPalRoutingService`, `PesaLinkRoutingService`, `RouteExecutionService`, `RouteFeePolicy`, `RouteQuoteService` | No equivalent routing service package |
+| `services/card` | `CardPaymentService`, `PaystackCardService`, `StripeCardService` | No equivalent card service package |
+| `services/cex` | `BinanceProviderImpl`, `BybitApiClient`, `BybitProviderImpl`, `CexRoutingService`, `ICexProvider` | No equivalent CEX service/provider package |
+| `services/chain` | `ChainConfig`, `OnChainDepositService`, `OnChainWithdrawalService` | No equivalent chain service package |
+| `services/kyc` | `AmlScreeningService`, `KycService` | No equivalent KYC/AML service package |
+| `services/merchant` | `MerchantService`, `RefundService`, `SettlementService`, `WebhookDeliveryService` | No equivalent merchant service package |
+| `services/providers` | `FlutterwaveService` | No equivalent provider client/service |
+
+## Persistence gaps
+
+Go's `internal/models` contains structs for the Java domain entities, but `internal/store/postgres.go` currently creates only these tables:
+
+- `users`
+- `auth_challenges`
+- `wallets`
+- `wallet_balances`
+- `transactions`
+
+The following Java entity/repository-backed data has no corresponding Go table/repository implementation:
+
+- `audit_logs`
+- `payment_methods`
+- `saved_cards`
+- `user_bank_details`
+- `refunds`
+- `user_exchange_keys`
+- `checkout_sessions`
+- `webhook_delivery_logs`
+- `merchants`
+- `crypto_wallets`
+
+The Go `users` struct also declares fields not present in the Go `users` table schema (including email-verification tokens/expiry, OTP secret, and legal-hold fields). Their struct definitions do not make those flows persist or work.
+
+## Cross-cutting gaps
+
+- **Rate limiting**: Go enforces per-user/per-purpose challenge rate limits in PostgreSQL. Java's broader `RateLimitFilter` behavior remains unimplemented; Redis configuration alone is not rate limiting.
+- **Merchant authentication and authorization**: Java has `MerchantAuthFilter` and role-sensitive administrative/merchant operations; the corresponding merchant API and authorization flows are absent.
+- **Sensitive-data encryption**: Java has `EncryptionUtils` for protected values. Go has an encryption-secret configuration field, but no equivalent integrated exchange-key/merchant-secret encryption lifecycle.
+- **Operational administration**: Java has admin initialization, API documentation configuration, and broader exception/security configuration. Only the portions explicitly covered by Go routes and middleware should be considered ported; the missing admin flows above remain gaps.
+
+## Java deletion decision
+
+This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 77 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
+
+## Source basis
+
+- Java routes: `src/main/java/com/nyle/nylepay/controllers/` (20 controller classes, 110 method mappings).
+- Java services: `src/main/java/com/nyle/nylepay/services/` (42 source files).
+- Java entities and repositories: `src/main/java/com/nyle/nylepay/models/` and `src/main/java/com/nyle/nylepay/repositories/`.
+- Go route registry: `nylepay-go/internal/httpapi/server.go`.
+- Go schema: `nylepay-go/internal/store/postgres.go`.
+- Go domain structs: `nylepay-go/internal/models/`.

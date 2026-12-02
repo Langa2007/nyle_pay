@@ -17,11 +17,12 @@ import (
 )
 
 var (
-	ErrNotFound          = errors.New("resource not found")
-	ErrInsufficientFunds = errors.New("insufficient balance")
-	ErrDuplicateEmail    = errors.New("user with this email already exists")
-	ErrDuplicatePhone    = errors.New("MPesa number already registered")
-	ErrInactiveAccount   = errors.New("account cannot initiate outgoing transactions")
+	ErrNotFound             = errors.New("resource not found")
+	ErrInsufficientFunds    = errors.New("insufficient balance")
+	ErrDuplicateEmail       = errors.New("user with this email already exists")
+	ErrDuplicatePhone       = errors.New("MPesa number already registered")
+	ErrInactiveAccount      = errors.New("account cannot initiate outgoing transactions")
+	ErrChallengeRateLimited = errors.New("verification code was recently sent")
 )
 
 type Postgres struct {
@@ -81,6 +82,7 @@ CREATE TABLE IF NOT EXISTS users (
     role VARCHAR(32) NOT NULL DEFAULT 'USER',
     account_number VARCHAR(32) UNIQUE,
     mpesa_number VARCHAR(32) UNIQUE,
+    mpesa_verified BOOLEAN NOT NULL DEFAULT FALSE,
     bank_account_number VARCHAR(64),
     bank_name VARCHAR(255),
     bank_verification_status VARCHAR(32) NOT NULL DEFAULT 'NONE',
@@ -97,6 +99,17 @@ CREATE TABLE IF NOT EXISTS users (
     failed_login_attempts INTEGER NOT NULL DEFAULT 0,
     lockout_until TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mpesa_verified BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS auth_challenges (
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose VARCHAR(64) NOT NULL,
+    token_hash CHAR(64) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    verified_at TIMESTAMPTZ,
+    PRIMARY KEY (user_id, purpose)
 );
 CREATE TABLE IF NOT EXISTS wallets (
     id BIGSERIAL PRIMARY KEY,
@@ -142,11 +155,13 @@ CREATE INDEX IF NOT EXISTS idx_transactions_user_status ON transactions(user_id,
 }
 
 type Registration struct {
-	FullName    string
-	Email       string
-	Password    string
-	MpesaNumber string
-	Currencies  []string
+	FullName      string
+	Email         string
+	Password      string
+	MpesaNumber   string
+	Currencies    []string
+	AccountStatus string
+	EmailVerified bool
 }
 
 type BankDepositIntent struct {
@@ -191,10 +206,11 @@ func (p *Postgres) CreateUser(ctx context.Context, input Registration) (models.U
 
 	var user models.User
 	err = tx.QueryRowContext(ctx, `
-INSERT INTO users (full_name, email, password, mpesa_number)
-VALUES ($1, $2, $3, NULLIF($4, ''))
+INSERT INTO users (full_name, email, password, mpesa_number, account_status, email_verified)
+VALUES ($1, $2, $3, NULLIF($4, ''), COALESCE(NULLIF($5, ''), 'ACTIVE'), $6)
 RETURNING id, full_name, email, password, role, account_status, failed_login_attempts, lockout_until, created_at`,
 		input.FullName, input.Email, input.Password, input.MpesaNumber,
+		input.AccountStatus, input.EmailVerified,
 	).Scan(&user.ID, &user.FullName, &user.Email, &user.Password, &user.Role, &user.AccountStatus,
 		&user.FailedLoginAttempts, &user.LockoutUntil, &user.CreatedAt)
 	if err != nil {
@@ -257,7 +273,7 @@ func (p *Postgres) UpdateMpesaNumber(ctx context.Context, userID int64, number s
 		return models.User{}, ErrDuplicatePhone
 	}
 	user, err := scanUser(tx.QueryRowContext(ctx,
-		`UPDATE users SET mpesa_number = $1 WHERE id = $2 RETURNING `+userColumns,
+		`UPDATE users SET mpesa_number = $1, mpesa_verified = FALSE WHERE id = $2 RETURNING `+userColumns,
 		number, userID))
 	if err != nil {
 		return models.User{}, err
@@ -356,7 +372,7 @@ func (p *Postgres) SearchUsers(ctx context.Context, email, phone string) ([]mode
 
 const userColumns = `id, COALESCE(full_name, ''), email, password,
     COALESCE(email_verified, FALSE), COALESCE(role, 'USER'), COALESCE(account_number, ''),
-    COALESCE(mpesa_number, ''), COALESCE(bank_account_number, ''), COALESCE(bank_name, ''),
+    COALESCE(mpesa_number, ''), COALESCE(mpesa_verified, FALSE), COALESCE(bank_account_number, ''), COALESCE(bank_name, ''),
     COALESCE(bank_verification_status, 'NONE'), COALESCE(crypto_address, ''),
     COALESCE(kyc_status, 'NONE'), COALESCE(kyc_provider, ''), COALESCE(kyc_reference, ''),
     kyc_verified_at, COALESCE(otp_enabled, FALSE), COALESCE(failed_login_attempts, 0),
@@ -367,7 +383,8 @@ func scanUser(row *sql.Row) (models.User, error) {
 	var kycVerifiedAt, lockoutUntil sql.NullTime
 	err := row.Scan(
 		&user.ID, &user.FullName, &user.Email, &user.Password, &user.EmailVerified,
-		&user.Role, &user.AccountNumber, &user.MpesaNumber, &user.BankAccountNumber,
+		&user.Role, &user.AccountNumber, &user.MpesaNumber, &user.MpesaVerified,
+		&user.BankAccountNumber,
 		&user.BankName, &user.BankVerificationStatus, &user.CryptoAddress, &user.KycStatus,
 		&user.KycProvider, &user.KycReference, &kycVerifiedAt, &user.OTPEnabled,
 		&user.FailedLoginAttempts, &lockoutUntil, &user.AccountStatus, &user.CreatedAt)

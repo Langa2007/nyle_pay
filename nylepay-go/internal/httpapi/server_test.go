@@ -51,6 +51,15 @@ type fakeBackend struct {
 	withdrawalCallbackRef     string
 	withdrawalCallbackTimeout bool
 	withdrawalCallbackCode    string
+	challenges                map[string]fakeChallenge
+}
+
+type fakeChallenge struct {
+	hash       string
+	expiresAt  time.Time
+	createdAt  time.Time
+	attempts   int
+	verifiedAt *time.Time
 }
 
 type fakeWelcomeMailer struct {
@@ -58,6 +67,48 @@ type fakeWelcomeMailer struct {
 	to    string
 	name  string
 	err   error
+}
+
+type fakeSecurityMailer struct {
+	businessCode string
+	passwordURL  string
+	otpCode      string
+	otpPurpose   string
+	err          error
+}
+
+func (f *fakeSecurityMailer) SendWelcome(context.Context, string, string) error {
+	return f.err
+}
+
+func (f *fakeSecurityMailer) Send(context.Context, string, string, string) error {
+	return f.err
+}
+
+func (f *fakeSecurityMailer) SendBusinessAccessVerification(_ context.Context, _, _, code string) error {
+	f.businessCode = code
+	return f.err
+}
+
+func (f *fakeSecurityMailer) SendPasswordReset(_ context.Context, _, _, resetURL string) error {
+	f.passwordURL = resetURL
+	return f.err
+}
+
+func (f *fakeSecurityMailer) SendSecurityCode(_ context.Context, _, _, purpose, code string) error {
+	f.otpPurpose, f.otpCode = purpose, code
+	return f.err
+}
+
+type fakeSMSSender struct {
+	to      string
+	message string
+	err     error
+}
+
+func (f *fakeSMSSender) Send(_ context.Context, to, message string) error {
+	f.to, f.message = to, message
+	return f.err
 }
 
 func (f *fakeWelcomeMailer) SendWelcome(_ context.Context, to, name string) error {
@@ -68,7 +119,14 @@ func (f *fakeWelcomeMailer) SendWelcome(_ context.Context, to, name string) erro
 
 func (f *fakeBackend) CreateUser(_ context.Context, input store.Registration) (models.User, error) {
 	f.registration = input
-	f.user = models.User{ID: 1, FullName: input.FullName, Email: input.Email, Password: input.Password, Role: "USER", AccountStatus: "ACTIVE"}
+	accountStatus := input.AccountStatus
+	if accountStatus == "" {
+		accountStatus = "ACTIVE"
+	}
+	f.user = models.User{
+		ID: 1, FullName: input.FullName, Email: input.Email, Password: input.Password,
+		Role: "USER", AccountStatus: accountStatus, EmailVerified: input.EmailVerified,
+	}
 	return f.user, nil
 }
 
@@ -89,6 +147,7 @@ func (f *fakeBackend) UserByID(_ context.Context, id int64) (models.User, error)
 func (f *fakeBackend) UpdateMpesaNumber(_ context.Context, _ int64, number string) (models.User, error) {
 	f.lastMPesa = number
 	f.user.MpesaNumber = number
+	f.user.MpesaVerified = false
 	return f.user, nil
 }
 
@@ -130,6 +189,120 @@ func (f *fakeBackend) RecordAppPINUnlock(context.Context, int64) error {
 
 func (f *fakeBackend) RecordLoginFailure(context.Context, int64) error { return nil }
 func (f *fakeBackend) ResetLoginFailures(context.Context, int64) error { return nil }
+
+func (f *fakeBackend) CreateAuthChallenge(
+	_ context.Context, userID int64, purpose, tokenHash string,
+	expiresAt, createdAt, rateLimitBefore time.Time,
+) error {
+	if f.challenges == nil {
+		f.challenges = make(map[string]fakeChallenge)
+	}
+	key := fmt.Sprintf("%d:%s", userID, purpose)
+	if previous, ok := f.challenges[key]; ok && previous.createdAt.After(rateLimitBefore) {
+		return store.ErrChallengeRateLimited
+	}
+	f.challenges[key] = fakeChallenge{hash: tokenHash, expiresAt: expiresAt, createdAt: createdAt}
+	return nil
+}
+
+func (f *fakeBackend) DeleteAuthChallenge(_ context.Context, userID int64, purpose string) error {
+	delete(f.challenges, fmt.Sprintf("%d:%s", userID, purpose))
+	return nil
+}
+
+func (f *fakeBackend) VerifyAuthChallenge(
+	_ context.Context, userID int64, purpose, tokenHash string, now time.Time,
+) (bool, error) {
+	key := fmt.Sprintf("%d:%s", userID, purpose)
+	challenge, ok := f.challenges[key]
+	if !ok || !challenge.expiresAt.After(now) || challenge.attempts >= 5 || challenge.verifiedAt != nil {
+		delete(f.challenges, key)
+		return false, nil
+	}
+	if challenge.hash != tokenHash {
+		challenge.attempts++
+		if challenge.attempts >= 5 {
+			delete(f.challenges, key)
+		} else {
+			f.challenges[key] = challenge
+		}
+		return false, nil
+	}
+	verifiedAt := now
+	challenge.verifiedAt = &verifiedAt
+	f.challenges[key] = challenge
+	return true, nil
+}
+
+func (f *fakeBackend) ConsumeVerifiedAuthChallenge(
+	_ context.Context, userID int64, purpose string, now, verifiedAfter time.Time,
+) error {
+	key := fmt.Sprintf("%d:%s", userID, purpose)
+	challenge, ok := f.challenges[key]
+	if !ok || !challenge.expiresAt.After(now) || challenge.verifiedAt == nil ||
+		challenge.verifiedAt.Before(verifiedAfter) {
+		return store.ErrNotFound
+	}
+	delete(f.challenges, key)
+	return nil
+}
+
+func (f *fakeBackend) ConfirmBusinessAccess(
+	_ context.Context, email, tokenHash string, now time.Time,
+) (models.User, error) {
+	key := fmt.Sprintf("%d:BUSINESS_ACCESS", f.user.ID)
+	challenge, ok := f.challenges[key]
+	if email != f.user.Email || !ok || !challenge.expiresAt.After(now) ||
+		challenge.attempts >= 5 || challenge.hash != tokenHash {
+		return models.User{}, store.ErrNotFound
+	}
+	delete(f.challenges, key)
+	f.user.EmailVerified = true
+	if f.user.AccountStatus == "PENDING_EMAIL" {
+		f.user.AccountStatus = "ACTIVE"
+	}
+	return f.user, nil
+}
+
+func (f *fakeBackend) ResetPasswordWithToken(
+	_ context.Context, tokenHash, passwordHash string, now time.Time,
+) error {
+	for key, challenge := range f.challenges {
+		if strings.HasSuffix(key, ":PASSWORD_RESET") && challenge.hash == tokenHash &&
+			challenge.expiresAt.After(now) {
+			f.user.Password = passwordHash
+			if f.user.AccountStatus == "PENDING_EMAIL" {
+				f.user.AccountStatus = "ACTIVE"
+			}
+			delete(f.challenges, key)
+			return nil
+		}
+	}
+	return store.ErrNotFound
+}
+
+func (f *fakeBackend) SetOTPEnabled(_ context.Context, _ int64, enabled bool) error {
+	f.user.OTPEnabled = enabled
+	return nil
+}
+
+func (f *fakeBackend) VerifyMpesaChallenge(
+	_ context.Context, userID int64, tokenHash string, now time.Time,
+) (bool, error) {
+	key := fmt.Sprintf("%d:MPESA_VERIFICATION", userID)
+	challenge, ok := f.challenges[key]
+	if !ok || !challenge.expiresAt.After(now) || challenge.attempts >= 5 {
+		return false, nil
+	}
+	if challenge.hash != tokenHash {
+		challenge.attempts++
+		f.challenges[key] = challenge
+		return false, nil
+	}
+	f.user.MpesaVerified = true
+	delete(f.challenges, key)
+	return true, nil
+}
 
 func (f *fakeBackend) Balances(_ context.Context, id int64) (map[string]decimal.Decimal, error) {
 	if id != f.user.ID {
@@ -896,7 +1069,7 @@ func TestDefinitiveMpesaB2CRejectionRefundsReservation(t *testing.T) {
 	}
 }
 
-func TestAccountUpdatesPreserveValidationAndDoNotClaimSmsWasSent(t *testing.T) {
+func TestAccountUpdatesPreserveValidationAndRequireSmsConfiguration(t *testing.T) {
 	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
 	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
 	token, err := auth.Issue([]byte("test-secret-with-32-bytes-long-enough"), "ada@example.com", "USER", time.Hour)
@@ -921,13 +1094,201 @@ func TestAccountUpdatesPreserveValidationAndDoNotClaimSmsWasSent(t *testing.T) {
 		t.Fatalf("bank update failed: %d %s", bankResponse.Code, bankResponse.Body)
 	}
 	mpesaResponse := send("/api/users/1/mpesa?mpesaNumber=254712345678", http.MethodPut, "")
-	if mpesaResponse.Code != http.StatusOK || !strings.Contains(mpesaResponse.Body.String(), "SMS is unavailable") ||
-		!strings.Contains(mpesaResponse.Body.String(), `"smsSent":false`) {
-		t.Fatalf("M-Pesa update falsely claimed SMS delivery or failed: %d %s", mpesaResponse.Code, mpesaResponse.Body)
+	if mpesaResponse.Code != http.StatusServiceUnavailable || strings.Contains(mpesaResponse.Body.String(), `"smsSent":true`) {
+		t.Fatalf("M-Pesa update should fail explicitly when verification SMS is not configured: %d %s",
+			mpesaResponse.Code, mpesaResponse.Body)
 	}
 	invalidResponse := send("/api/users/1/mpesa?mpesaNumber=123", http.MethodPut, "")
 	if invalidResponse.Code != http.StatusBadRequest {
 		t.Fatalf("invalid M-Pesa number accepted: %d", invalidResponse.Code)
+	}
+}
+
+func TestBusinessAccessRequestAndConfirmation(t *testing.T) {
+	backend := &fakeBackend{}
+	mailer := &fakeSecurityMailer{}
+	server := NewWithAccountSecurityProviders(
+		backend, "test-secret-with-32-bytes-long-enough", time.Hour, nil,
+		defaultBankCollectionConfig(), mailer, &fakeSMSSender{}, "https://business.example.test",
+	)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/business-access/request", strings.NewReader(
+		`{"fullName":"Ada Lovelace","email":"ada@example.com","password":"SecurePass!234","mode":"signup"}`,
+	))
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || backend.user.AccountStatus != "PENDING_EMAIL" {
+		t.Fatalf("business access request failed: %d %s", response.Code, response.Body)
+	}
+	if mailer.businessCode == "" || strings.Contains(response.Body.String(), mailer.businessCode) {
+		t.Fatal("business verification code was not delivered privately")
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/api/auth/business-access/confirm", strings.NewReader(
+		fmt.Sprintf(`{"email":"ada@example.com","code":%q}`, mailer.businessCode),
+	))
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !backend.user.EmailVerified ||
+		backend.user.AccountStatus != "ACTIVE" || !strings.Contains(response.Body.String(), `"token"`) {
+		t.Fatalf("business access confirmation failed: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestPasswordResetUsesExpiringSingleUseToken(t *testing.T) {
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte("OldSecurePass!123"), bcrypt.DefaultCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &fakeBackend{user: models.User{
+		ID: 1, FullName: "Ada Lovelace", Email: "ada@example.com",
+		Password: string(passwordHash), Role: "USER", AccountStatus: "ACTIVE",
+	}}
+	mailer := &fakeSecurityMailer{}
+	server := NewWithAccountSecurityProviders(
+		backend, "test-secret-with-32-bytes-long-enough", time.Hour, nil,
+		defaultBankCollectionConfig(), mailer, &fakeSMSSender{}, "https://business.example.test",
+	)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/forgot-password?email=ada%40example.com", nil)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || mailer.passwordURL == "" {
+		t.Fatalf("password reset request failed: %d %s", response.Code, response.Body)
+	}
+	if strings.Contains(response.Body.String(), "ada@example.com") || strings.Contains(response.Body.String(), "token") {
+		t.Fatal("password reset request exposed account or token information")
+	}
+	resetURL, err := url.Parse(mailer.passwordURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := resetURL.Query().Get("token")
+	resetPath := "/api/auth/reset-password?token=" + url.QueryEscape(token) +
+		"&newPassword=" + url.QueryEscape("NewSecurePass!456")
+
+	request = httptest.NewRequest(http.MethodPost, resetPath, nil)
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || bcrypt.CompareHashAndPassword(
+		[]byte(backend.user.Password), []byte("NewSecurePass!456"),
+	) != nil {
+		t.Fatalf("password reset failed: %d %s", response.Code, response.Body)
+	}
+	request = httptest.NewRequest(http.MethodPost, resetPath, nil)
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("password reset token was reusable: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestOtpSetupAndLoginRequireVerifiedCodes(t *testing.T) {
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte("correct horse"), bcrypt.DefaultCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &fakeBackend{user: models.User{
+		ID: 1, FullName: "Ada Lovelace", Email: "ada@example.com",
+		Password: string(passwordHash), Role: "USER", AccountStatus: "ACTIVE",
+	}}
+	mailer := &fakeSecurityMailer{}
+	server := NewWithAccountSecurityProviders(
+		backend, "test-secret-with-32-bytes-long-enough", time.Hour, nil,
+		defaultBankCollectionConfig(), mailer, &fakeSMSSender{}, "https://business.example.test",
+	)
+	token, err := auth.Issue([]byte("test-secret-with-32-bytes-long-enough"), backend.user.Email, "USER", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authHeader := "Bearer " + token
+	send := func(path, body string, authenticated bool) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		if authenticated {
+			request.Header.Set("Authorization", authHeader)
+		}
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		return response
+	}
+
+	if response := send("/api/auth/otp/request?userId=1&purpose=ENABLE_2FA", "", true); response.Code != http.StatusOK {
+		t.Fatalf("OTP request failed: %d %s", response.Code, response.Body)
+	}
+	verifyURL := "/api/auth/otp/verify?userId=1&purpose=ENABLE_2FA&otp=" + mailer.otpCode
+	if response := send(verifyURL, "", true); response.Code != http.StatusOK {
+		t.Fatalf("OTP verification failed: %d %s", response.Code, response.Body)
+	}
+	if response := send("/api/auth/otp/enable?userId=1", "", true); response.Code != http.StatusOK ||
+		!backend.user.OTPEnabled {
+		t.Fatalf("2FA enable failed: %d %s", response.Code, response.Body)
+	}
+	if response := send("/api/auth/otp/request?userId=1&purpose=DISABLE_2FA", "", true); response.Code != http.StatusOK {
+		t.Fatalf("OTP request for 2FA disable failed: %d %s", response.Code, response.Body)
+	}
+	disableVerifyURL := "/api/auth/otp/verify?userId=1&purpose=DISABLE_2FA&otp=" + mailer.otpCode
+	if response := send(disableVerifyURL, "", true); response.Code != http.StatusOK {
+		t.Fatalf("OTP verification for 2FA disable failed: %d %s", response.Code, response.Body)
+	}
+	if response := send("/api/auth/otp/disable?userId=1", "", true); response.Code != http.StatusOK ||
+		backend.user.OTPEnabled {
+		t.Fatalf("2FA disable failed: %d %s", response.Code, response.Body)
+	}
+	backend.user.OTPEnabled = true
+
+	login := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(
+		`{"email":"ada@example.com","password":"correct horse"}`,
+	))
+	loginResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(loginResponse, login)
+	if loginResponse.Code != http.StatusAccepted || strings.Contains(loginResponse.Body.String(), `"token"`) {
+		t.Fatalf("OTP-enabled login issued access without verification: %d %s", loginResponse.Code, loginResponse.Body)
+	}
+	loginVerify := "/api/auth/otp/verify?userId=1&purpose=LOGIN&otp=" + mailer.otpCode
+	loginVerifyResponse := send(loginVerify, "", false)
+	if loginVerifyResponse.Code != http.StatusOK || !strings.Contains(loginVerifyResponse.Body.String(), `"token"`) {
+		t.Fatalf("verified OTP did not complete login: %d %s", loginVerifyResponse.Code, loginVerifyResponse.Body)
+	}
+}
+
+func TestMpesaVerificationRequiresSmsAndAuthenticatedOwner(t *testing.T) {
+	backend := &fakeBackend{user: models.User{
+		ID: 1, Email: "ada@example.com", Role: "USER", AccountStatus: "ACTIVE",
+	}}
+	mailer := &fakeSecurityMailer{}
+	smsSender := &fakeSMSSender{}
+	server := NewWithAccountSecurityProviders(
+		backend, "test-secret-with-32-bytes-long-enough", time.Hour, nil,
+		defaultBankCollectionConfig(), mailer, smsSender, "https://business.example.test",
+	)
+	token, err := auth.Issue([]byte("test-secret-with-32-bytes-long-enough"), backend.user.Email, "USER", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := httptest.NewRequest(http.MethodPut, "/api/users/1/mpesa?mpesaNumber=254712345678", nil)
+	update.Header.Set("Authorization", "Bearer "+token)
+	updateResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(updateResponse, update)
+	if updateResponse.Code != http.StatusOK || smsSender.to != "254712345678" ||
+		!strings.Contains(smsSender.message, "NylePay verification code") {
+		t.Fatalf("M-Pesa verification code was not sent: %d %s", updateResponse.Code, updateResponse.Body)
+	}
+
+	verifyURL := "/api/auth/verify-mpesa?userId=1&verificationCode=" +
+		strings.TrimPrefix(smsSender.message, "Your NylePay verification code is ")
+	unauthenticated := httptest.NewRequest(http.MethodPost, verifyURL, nil)
+	unauthenticatedResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(unauthenticatedResponse, unauthenticated)
+	if unauthenticatedResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated M-Pesa verification was accepted: %d", unauthenticatedResponse.Code)
+	}
+
+	verify := httptest.NewRequest(http.MethodPost, verifyURL, nil)
+	verify.Header.Set("Authorization", "Bearer "+token)
+	verifyResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(verifyResponse, verify)
+	if verifyResponse.Code != http.StatusOK || !backend.user.MpesaVerified {
+		t.Fatalf("M-Pesa verification failed: %d %s", verifyResponse.Code, verifyResponse.Body)
 	}
 }
 

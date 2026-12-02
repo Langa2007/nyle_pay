@@ -97,6 +97,7 @@ type ProviderConfig struct {
 	AirtelMoney   AirtelMoneyConfig
 	PesaLink      PesaLinkConfig
 	Resend        ResendConfig
+	AfricaTalking AfricaTalkingConfig
 	Flutterwave   FlutterwaveConfig
 	Paystack      PaystackConfig
 	Stripe        StripeConfig
@@ -130,6 +131,13 @@ type ResendConfig struct {
 	APIKey    string `json:"-"`
 	BaseURL   string `json:"-"`
 	FromEmail string
+}
+
+type AfricaTalkingConfig struct {
+	APIKey   string `json:"-"`
+	Username string
+	BaseURL  string `json:"-"`
+	SenderID string
 }
 
 type FlutterwaveConfig struct {
@@ -270,6 +278,12 @@ func Load() *Config {
 				APIKey:    os.Getenv("RESEND_API_KEY"),
 				BaseURL:   getEnv("RESEND_BASE_URL", "https://api.resend.com"),
 				FromEmail: getEnv("RESEND_FROM_EMAIL", "onboarding@resend.dev"),
+			},
+			AfricaTalking: AfricaTalkingConfig{
+				APIKey:   os.Getenv("AFRICASTALKING_API_KEY"),
+				Username: getEnv("AFRICASTALKING_USERNAME", "sandbox"),
+				BaseURL:  getEnv("AFRICASTALKING_BASE_URL", "https://api.sandbox.africastalking.com/version1/messaging"),
+				SenderID: os.Getenv("AFRICASTALKING_SENDER_ID"),
 			},
 			Flutterwave: FlutterwaveConfig{
 				BaseURL:       getEnv("FLUTTERWAVE_BASE_URL", "https://api.flutterwave.com/v3"),

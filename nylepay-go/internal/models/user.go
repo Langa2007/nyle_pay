@@ -8,22 +8,23 @@ import "time"
 // Role: "USER" or "ADMIN". AccountStatus: ACTIVE | FROZEN | BLOCKED.
 // KycStatus / BankVerificationStatus: NONE | PENDING | VERIFIED | REJECTED.
 type User struct {
-	ID                        int64      `json:"id" db:"id"`
-	FullName                  string     `json:"fullName" db:"full_name"`
-	Email                     string     `json:"email" db:"email"`
-	Password                  string     `json:"-" db:"password"` // bcrypt hash, never serialized
-	EmailVerified             bool       `json:"emailVerified" db:"email_verified"`
-	EmailVerificationToken    string     `json:"-" db:"email_verification_token"`
+	ID                         int64      `json:"id" db:"id"`
+	FullName                   string     `json:"fullName" db:"full_name"`
+	Email                      string     `json:"email" db:"email"`
+	Password                   string     `json:"-" db:"password"` // bcrypt hash, never serialized
+	EmailVerified              bool       `json:"emailVerified" db:"email_verified"`
+	EmailVerificationToken     string     `json:"-" db:"email_verification_token"`
 	EmailVerificationExpiresAt *time.Time `json:"-" db:"email_verification_expires_at"`
-	Role                      string     `json:"role" db:"role"` // "USER" | "ADMIN"
-	AccountNumber             string     `json:"accountNumber" db:"account_number"` // NylePay identity, e.g. NPYAZJ78923
+	Role                       string     `json:"role" db:"role"`                    // "USER" | "ADMIN"
+	AccountNumber              string     `json:"accountNumber" db:"account_number"` // NylePay identity, e.g. NPYAZJ78923
 
 	// Financial rails
-	MpesaNumber           string `json:"mpesaNumber" db:"mpesa_number"`
-	BankAccountNumber     string `json:"bankAccountNumber" db:"bank_account_number"`
-	BankName              string `json:"bankName" db:"bank_name"`
+	MpesaNumber            string `json:"mpesaNumber" db:"mpesa_number"`
+	MpesaVerified          bool   `json:"mpesaVerified" db:"mpesa_verified"`
+	BankAccountNumber      string `json:"bankAccountNumber" db:"bank_account_number"`
+	BankName               string `json:"bankName" db:"bank_name"`
 	BankVerificationStatus string `json:"bankVerificationStatus" db:"bank_verification_status"`
-	CryptoAddress         string `json:"cryptoAddress" db:"crypto_address"`
+	CryptoAddress          string `json:"cryptoAddress" db:"crypto_address"`
 
 	// KYC — Central Bank of Kenya requirement
 	KycStatus     string     `json:"kycStatus" db:"kyc_status"`

@@ -53,7 +53,19 @@ type Server struct {
 	email         interface {
 		SendWelcome(context.Context, string, string) error
 	}
+	securityEmail accountSecurityEmailSender
+	sms           interface {
+		Send(context.Context, string, string) error
+	}
+	businessWebURL string
 	bankCollection config.BankCollectionConfig
+}
+
+type accountSecurityEmailSender interface {
+	Send(context.Context, string, string, string) error
+	SendBusinessAccessVerification(context.Context, string, string, string) error
+	SendPasswordReset(context.Context, string, string, string) error
+	SendSecurityCode(context.Context, string, string, string, string) error
 }
 
 type MpesaProvider interface {
@@ -125,6 +137,36 @@ func NewWithEmailProvider(
 ) *Server {
 	server := NewWithPaymentConfig(backend, jwtSecret, tokenLifetime, provider, bankCollection)
 	server.email = emailSender
+	if securityEmail, ok := emailSender.(accountSecurityEmailSender); ok {
+		server.securityEmail = securityEmail
+	}
+	return server
+}
+
+func NewWithAccountSecurityProviders(
+	backend Backend,
+	jwtSecret string,
+	tokenLifetime time.Duration,
+	provider MpesaProvider,
+	bankCollection config.BankCollectionConfig,
+	emailSender interface {
+		SendWelcome(context.Context, string, string) error
+		Send(context.Context, string, string, string) error
+		SendBusinessAccessVerification(context.Context, string, string, string) error
+		SendPasswordReset(context.Context, string, string, string) error
+		SendSecurityCode(context.Context, string, string, string, string) error
+	},
+	smsSender interface {
+		Send(context.Context, string, string) error
+	},
+	businessWebURL string,
+) *Server {
+	server := NewWithEmailProvider(backend, jwtSecret, tokenLifetime, provider, bankCollection, emailSender)
+	server.sms = smsSender
+	server.businessWebURL = strings.TrimRight(businessWebURL, "/")
+	if server.businessWebURL == "" {
+		server.businessWebURL = "https://nyle-pay.vercel.app"
+	}
 	return server
 }
 
@@ -145,6 +187,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/login", s.login)
 	mux.HandleFunc("POST /api/auth/refresh-token", s.refreshToken)
 	mux.HandleFunc("POST /api/auth/logout", s.logout)
+	mux.HandleFunc("POST /api/auth/business-access/request", s.requestBusinessAccess)
+	mux.HandleFunc("POST /api/auth/business-access/confirm", s.confirmBusinessAccess)
+	mux.HandleFunc("POST /api/auth/verify-mpesa", s.verifyMpesa)
+	mux.HandleFunc("POST /api/auth/forgot-password", s.forgotPassword)
+	mux.HandleFunc("POST /api/auth/reset-password", s.resetPassword)
+	mux.HandleFunc("POST /api/auth/otp/request", s.requestOTP)
+	mux.HandleFunc("POST /api/auth/otp/verify", s.verifyOTP)
+	mux.HandleFunc("POST /api/auth/otp/enable", s.enableOTP)
+	mux.HandleFunc("POST /api/auth/otp/disable", s.disableOTP)
 	mux.HandleFunc("POST /api/app-pin/setup", s.setupAppPIN)
 	mux.HandleFunc("POST /api/app-pin/verify", s.verifyAppPIN)
 	mux.HandleFunc("GET /api/users/search", s.searchUsers)
@@ -176,7 +227,13 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" || r.URL.Path == "/api/auth/register" ||
 			r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/auth/refresh-token" ||
-			r.URL.Path == "/api/auth/logout" || r.URL.Path == "/api/payments/webhook/mpesa" ||
+			r.URL.Path == "/api/auth/logout" ||
+			r.URL.Path == "/api/auth/business-access/request" ||
+			r.URL.Path == "/api/auth/business-access/confirm" ||
+			r.URL.Path == "/api/auth/forgot-password" ||
+			r.URL.Path == "/api/auth/reset-password" ||
+			(r.URL.Path == "/api/auth/otp/verify" && strings.EqualFold(r.URL.Query().Get("purpose"), "LOGIN")) ||
+			r.URL.Path == "/api/payments/webhook/mpesa" ||
 			r.URL.Path == "/api/payments/webhook/mpesa/result" ||
 			r.URL.Path == "/api/payments/webhook/mpesa/timeout" {
 			next.ServeHTTP(w, r)
@@ -867,6 +924,17 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Invalid credentials")
 		return
 	}
+	if user.OTPEnabled {
+		if err := s.issueOTP(r.Context(), user, "LOGIN"); err != nil {
+			log.Printf("login OTP delivery failed for user %d: %v", user.ID, err)
+			writeError(w, http.StatusServiceUnavailable, "Unable to deliver login code. Please try again later.")
+			return
+		}
+		writeJSON(w, http.StatusAccepted, dto.Ok("OTP verification required", map[string]any{
+			"userId": user.ID, "otpRequired": true, "expiresInSeconds": int64((5 * time.Minute).Seconds()),
+		}))
+		return
+	}
 	if err := s.backend.ResetLoginFailures(r.Context(), user.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, "Unable to process login. Please try again later.")
 		return
@@ -1023,9 +1091,38 @@ func (s *Server) updateMpesa(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	securityBackend, ok := s.accountSecurityBackend(w)
+	if !ok {
+		return
+	}
+	code, err := randomSecurityCode()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Unable to create M-Pesa verification code")
+		return
+	}
+	now := time.Now().UTC()
+	purpose := "MPESA_VERIFICATION"
+	if err := securityBackend.CreateAuthChallenge(
+		r.Context(), userID, purpose, s.challengeDigest(userID, purpose, code),
+		now.Add(5*time.Minute), now, now.Add(-time.Minute),
+	); err != nil {
+		s.writeChallengeError(w, err)
+		return
+	}
+	if s.sms == nil {
+		_ = securityBackend.DeleteAuthChallenge(r.Context(), userID, purpose)
+		writeError(w, http.StatusServiceUnavailable, "SMS verification is not configured")
+		return
+	}
+	if err := s.sms.Send(r.Context(), number, "Your NylePay verification code is "+code); err != nil {
+		_ = securityBackend.DeleteAuthChallenge(r.Context(), userID, purpose)
+		log.Printf("M-Pesa verification SMS delivery failed for user %d: %v", userID, err)
+		writeError(w, http.StatusServiceUnavailable, "Unable to send verification SMS. Please try again later.")
+		return
+	}
 	writeJSON(w, http.StatusOK, dto.Ok(
-		"M-Pesa number saved; verification SMS is unavailable in this Go runtime",
-		map[string]any{"user": user, "verificationRequired": true, "smsSent": false},
+		"M-Pesa number saved; verification code sent",
+		map[string]any{"user": user, "verificationRequired": true, "smsSent": true},
 	))
 }
 
