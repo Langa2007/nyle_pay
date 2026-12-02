@@ -18,11 +18,6 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-const (
-	sandboxURL    = "https://sandbox.safaricom.co.ke"
-	productionURL = "https://api.safaricom.co.ke"
-)
-
 type Client struct {
 	config     config.MpesaConfig
 	httpClient *http.Client
@@ -62,10 +57,7 @@ func NewClient(cfg config.MpesaConfig, httpClient *http.Client, baseURLOverride 
 	}
 	baseURL := baseURLOverride
 	if baseURL == "" {
-		baseURL = sandboxURL
-		if strings.EqualFold(cfg.Environment, "production") {
-			baseURL = productionURL
-		}
+		baseURL = cfg.BaseURL
 	}
 	return &Client{
 		config:     cfg,
@@ -253,6 +245,16 @@ func (c *Client) validateCredentials() error {
 	if c.config.ConsumerKey == "" || c.config.ConsumerSecret == "" || c.config.Shortcode == "" {
 		return errors.New("M-Pesa credentials are not configured")
 	}
+	parsed, err := url.Parse(c.baseURL)
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("M-Pesa API base URL is not configured")
+	}
+	if parsed.Scheme != "https" {
+		host := strings.ToLower(parsed.Hostname())
+		if parsed.Scheme != "http" || (host != "localhost" && host != "127.0.0.1" && host != "::1") {
+			return errors.New("M-Pesa API base URL must use HTTPS")
+		}
+	}
 	return nil
 }
 
@@ -266,12 +268,12 @@ func (c *Client) accessToken(ctx context.Context) (string, error) {
 	endpoint := c.baseURL + "/oauth/v1/generate?grant_type=client_credentials"
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", err
+		return "", errors.New("M-Pesa OAuth request could not be created")
 	}
 	request.SetBasicAuth(c.config.ConsumerKey, c.config.ConsumerSecret)
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return "", fmt.Errorf("M-Pesa OAuth request failed: %w", err)
+		return "", errors.New("M-Pesa OAuth request failed")
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -296,13 +298,13 @@ func (c *Client) providerRequest(ctx context.Context, method, path, token string
 	}
 	request, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(payload))
 	if err != nil {
-		return nil, err
+		return nil, errors.New("M-Pesa request could not be created")
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("M-Pesa request failed: %w", err)
+		return nil, errors.New("M-Pesa request failed")
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {

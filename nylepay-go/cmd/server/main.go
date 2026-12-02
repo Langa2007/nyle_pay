@@ -18,6 +18,9 @@ import (
 )
 
 func main() {
+	if err := config.LoadDotEnv(); err != nil {
+		log.Fatalf("load environment file: %v", err)
+	}
 	cfg := config.Load()
 
 	if cfg.JWTSecret == "" {

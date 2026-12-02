@@ -1,0 +1,122 @@
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLoadDotEnvLoadsValuesAndReportsParseErrors(t *testing.T) {
+	const key = "NYLEPAY_DOTENV_TEST_VALUE"
+	originalValue, wasSet := os.LookupEnv(key)
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if wasSet {
+			_ = os.Setenv(key, originalValue)
+		} else {
+			_ = os.Unsetenv(key)
+		}
+	})
+
+	workingDirectory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tempDirectory := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tempDirectory, ".env"), []byte(key+"=loaded-from-dotenv\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tempDirectory); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(workingDirectory); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	})
+
+	if err := LoadDotEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv(key); got != "loaded-from-dotenv" {
+		t.Fatalf("dotenv value = %q, want %q", got, "loaded-from-dotenv")
+	}
+
+	if err := os.WriteFile(filepath.Join(tempDirectory, ".env"), []byte("invalid dotenv line\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadDotEnv(); err == nil {
+		t.Fatal("expected malformed .env to return an error")
+	}
+}
+
+func TestLoadReadsMpesabaseURLAndProviderSettings(t *testing.T) {
+	t.Setenv("MPESA_BASE_URL", "https://private-mpesa.example.test/api")
+	t.Setenv("MPESA_CONSUMER_KEY", "mpesa-consumer-key")
+	t.Setenv("AIRTEL_MONEY_BASE_URL", "https://private-airtel.example.test")
+	t.Setenv("AIRTEL_MONEY_CLIENT_SECRET", "airtel-client-secret")
+
+	cfg := Load()
+	if cfg.Mpesa.BaseURL != "https://private-mpesa.example.test/api" ||
+		cfg.Mpesa.ConsumerKey != "mpesa-consumer-key" {
+		t.Fatalf("M-Pesa configuration was not loaded from the environment")
+	}
+	if cfg.Providers.AirtelMoney.BaseURL != "https://private-airtel.example.test" ||
+		cfg.Providers.AirtelMoney.ClientSecret != "airtel-client-secret" {
+		t.Fatal("Airtel Money configuration was not loaded from the environment")
+	}
+}
+
+func TestSensitiveConfigurationIsNotJSONSerialized(t *testing.T) {
+	cfg := &Config{
+		AdminEmail:          "admin@example.test",
+		AdminPassword:       "admin-password",
+		DatabaseURL:         "postgres://user:db-password@db.example.test/nylepay",
+		DatabasePassword:    "db-password",
+		JWTSecret:           "jwt-secret",
+		EncryptionSecretKey: "encryption-key",
+		Mpesa: MpesaConfig{
+			BaseURL:        "https://private-mpesa.example.test",
+			ConsumerSecret: "mpesa-secret",
+			CallbackURL:    "https://private-callback.example.test",
+		},
+		Providers: ProviderConfig{
+			Paystack: PaystackConfig{
+				BaseURL:   "https://private-paystack.example.test",
+				SecretKey: "paystack-secret",
+			},
+			Crypto: CryptoConfig{
+				EthereumRPCURL: "https://private-rpc.example.test/key",
+			},
+		},
+		BankCollection: BankCollectionConfig{AccountNumber: "123456789"},
+	}
+
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{
+		"admin@example.test",
+		"admin-password",
+		"postgres://user:db-password@db.example.test/nylepay",
+		"db-password",
+		"jwt-secret",
+		"encryption-key",
+		"https://private-mpesa.example.test",
+		"mpesa-secret",
+		"https://private-callback.example.test",
+		"https://private-paystack.example.test",
+		"paystack-secret",
+		"https://private-rpc.example.test/key",
+		"123456789",
+	} {
+		if strings.Contains(string(encoded), secret) {
+			t.Errorf("serialized configuration leaked %q: %s", secret, encoded)
+		}
+	}
+}

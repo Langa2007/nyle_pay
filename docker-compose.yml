@@ -3,10 +3,8 @@
 services:
   postgres:
     image: postgres:15-alpine
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    env_file:
+      - ./nylepay-go/.env
     ports:
       - "5432:5432"
     volumes:
@@ -25,37 +23,10 @@ services:
     build:
       context: .
       dockerfile: dockerfile
+    env_file:
+      - ./nylepay-go/.env
     ports:
       - "8080:8080"
-    environment:
-      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL}
-      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME}
-      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
-      JWT_SECRET: ${JWT_SECRET}
-      SECURITY_ENCRYPTION_KEY: ${SECURITY_ENCRYPTION_KEY}
-      MPESA_CONSUMER_KEY: ${MPESA_CONSUMER_KEY}
-      MPESA_CONSUMER_SECRET: ${MPESA_CONSUMER_SECRET}
-      MPESA_PASSKEY: ${MPESA_PASSKEY}
-      MPESA_ENVIRONMENT: ${MPESA_ENVIRONMENT:-sandbox}
-      MPESA_SHORTCODE: ${MPESA_SHORTCODE:-174379}
-      MPESA_INITIATOR_NAME: ${MPESA_INITIATOR_NAME:-nylepay}
-      MPESA_SECURITY_CREDENTIAL: ${MPESA_SECURITY_CREDENTIAL:-}
-      MPESA_STK_TRANSACTION_TYPE: ${MPESA_STK_TRANSACTION_TYPE:-CustomerPayBillOnline}
-      MPESA_CALLBACK_URL: ${MPESA_CALLBACK_URL:-https://yourdomain.com/api/payments/webhook/mpesa}
-      MPESA_RESULT_URL: ${MPESA_RESULT_URL:-https://yourdomain.com/api/payments/webhook/mpesa/result}
-      MPESA_TIMEOUT_URL: ${MPESA_TIMEOUT_URL:-https://yourdomain.com/api/payments/webhook/mpesa/timeout}
-      MPESA_WEBHOOK_SECRET: ${MPESA_WEBHOOK_SECRET:-}
-      NYLEPAY_BANK_COLLECTION_BANK_NAME: ${NYLEPAY_BANK_COLLECTION_BANK_NAME:-NylePay Settlement Bank}
-      NYLEPAY_BANK_COLLECTION_BANK_CODE: ${NYLEPAY_BANK_COLLECTION_BANK_CODE:-NYP001}
-      NYLEPAY_BANK_COLLECTION_ACCOUNT_NAME: ${NYLEPAY_BANK_COLLECTION_ACCOUNT_NAME:-NylePay Limited}
-      NYLEPAY_BANK_COLLECTION_ACCOUNT_NUMBER: ${NYLEPAY_BANK_COLLECTION_ACCOUNT_NUMBER:-1234567890}
-      NYLEPAY_BANK_COLLECTION_SWIFT_CODE: ${NYLEPAY_BANK_COLLECTION_SWIFT_CODE:-NYPWKENA}
-      FLUTTERWAVE_SECRET_KEY: ${FLUTTERWAVE_SECRET_KEY}
-      FLUTTERWAVE_PUBLIC_KEY: ${FLUTTERWAVE_PUBLIC_KEY}
-      FLUTTERWAVE_ENC_KEY: ${FLUTTERWAVE_ENC_KEY}
-      RESEND_API_KEY: ${RESEND_API_KEY}
-      SPRING_REDIS_HOST: redis
-      SPRING_PROFILES_ACTIVE: docker
     depends_on:
       - postgres
       - redis
@@ -64,9 +35,8 @@ services:
   
   pgadmin:
     image: dpage/pgadmin4:latest
-    environment:
-      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
+    env_file:
+      - ./nylepay-go/.env
     ports:
       - "5050:80"
     depends_on:

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/nyle/nylepay/internal/config"
@@ -66,7 +67,9 @@ func TestInitiateSTKPushAndCheckStatus(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewClient(testConfig(), server.Client(), server.URL)
+	cfg := testConfig()
+	cfg.BaseURL = server.URL
+	client := NewClient(cfg, server.Client(), "")
 	stkResponse, err := client.InitiateSTKPush(context.Background(), "0712345678", decimal.RequireFromString("123.99"), "DEPOSIT_123")
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +101,37 @@ func TestInitiateSTKPushRejectsProviderError(t *testing.T) {
 	client := NewClient(testConfig(), server.Client(), server.URL)
 	if _, err := client.InitiateSTKPush(context.Background(), "254712345678", decimal.NewFromInt(10), "ref"); err == nil {
 		t.Fatal("expected provider HTTP error")
+	}
+}
+
+func TestInitiateSTKPushRequiresHTTPSForRemoteBaseURL(t *testing.T) {
+	cfg := testConfig()
+	cfg.BaseURL = "http://provider.example.test"
+	client := NewClient(cfg, nil, "")
+	if _, err := client.InitiateSTKPush(
+		context.Background(),
+		"254712345678",
+		decimal.NewFromInt(10),
+		"ref",
+	); err == nil || err.Error() != "M-Pesa API base URL must use HTTPS" {
+		t.Fatalf("expected HTTPS validation error, got %v", err)
+	}
+}
+
+func TestOAuthTransportErrorDoesNotExposeConfiguredBaseURL(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	baseURL := server.URL
+	server.Close()
+
+	cfg := testConfig()
+	cfg.BaseURL = baseURL
+	client := NewClient(cfg, server.Client(), "")
+	_, err := client.accessToken(context.Background())
+	if err == nil {
+		t.Fatal("expected OAuth transport error")
+	}
+	if strings.Contains(err.Error(), baseURL) {
+		t.Fatalf("OAuth error exposed configured base URL: %v", err)
 	}
 }
 
