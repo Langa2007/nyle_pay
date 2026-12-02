@@ -317,6 +317,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /checkout/index.html", s.checkoutIndex)
 	mux.HandleFunc("GET /checkout/checkout.js", s.checkoutAsset)
 	mux.HandleFunc("GET /checkout/checkout.css", s.checkoutAsset)
+	mux.Handle("GET /api/v1/merchant/balance", s.merchantAPIOnly(s.versionedMerchantBalance))
+	mux.Handle("POST /api/v1/merchant/charges", s.merchantAPIOnly(s.versionedMerchantCharge))
+	mux.Handle("POST /api/v1/merchant/transfers", s.merchantAPIOnly(s.versionedMerchantTransfer))
 	return s.cors(s.authenticate(mux))
 }
 
@@ -338,6 +341,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			r.URL.Path == "/api/payments/webhook/mpesa" ||
 			r.URL.Path == "/api/payments/webhook/mpesa/result" ||
 			r.URL.Path == "/api/payments/webhook/mpesa/timeout" ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/merchant/") ||
 			strings.HasPrefix(r.URL.Path, "/api/merchant/pay/") ||
 			strings.HasPrefix(r.URL.Path, "/checkout/") {
 			next.ServeHTTP(w, r)

@@ -9,8 +9,8 @@
 At the time of this comparison:
 
 - Java registers **110 method-level controller routes** across 20 controllers.
-- Go registers **68 `/api/...` routes** (plus `GET /healthz` and the hosted checkout route).
-- Matching by HTTP method and route pattern, **41 Java routes remain absent from Go**.
+- Go registers **71 `/api/...` routes** (plus `GET /healthz` and the hosted checkout route).
+- Matching by HTTP method and route pattern, **38 Java routes remain absent from Go**.
 - One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
 - Route matching alone does not establish request/response or business-rule parity for other matching routes.
 
@@ -52,7 +52,7 @@ Both wallet routes create the same idempotent EVM custody wallet across Ethereum
 | GET | `/api/business/sandbox-keys` | Done |
 | POST | `/api/business/register` | Done |
 
-Sandbox and production secret keys are encrypted at rest with `SECURITY_ENCRYPTION_KEY`; sandbox credentials are revealed for the developer workspace, while production secrets are returned only when first generated or when upgrading a sandbox workspace. The separate `/api/v1/merchant/*` API operations remain outstanding, so business credentials are not yet usable for Go merchant charges, transfers, or balances.
+Sandbox and production secret keys are encrypted at rest with `SECURITY_ENCRYPTION_KEY`; sandbox credentials are revealed for the developer workspace, while production secrets are returned only when first generated or when upgrading a sandbox workspace. Those credentials now authenticate the versioned merchant API; the implementation is listed below.
 
 ### KYC — DONE (3/3 routes)
 
@@ -103,19 +103,21 @@ Every admin route checks the authenticated user's current database role. User de
 | GET | `/api/merchant/pay/{reference}/status` | Done |
 | GET | `/checkout/{reference}` | Done |
 
-Merchant secret keys are encrypted at rest and shown only during registration. Checkout and hosted assets are public; wallet payment requires a valid customer JWT matching the supplied user ID. M-Pesa callbacks now complete checkout sessions idempotently and retain the merchant's net amount as pending settlement. Provider refunds, actual merchant payouts, webhook delivery, and card-payment completion still need their provider/service implementations; see the service gaps below.
+Merchant secret keys are encrypted at rest and shown only during registration. Checkout and hosted assets are public; wallet payment requires a valid customer JWT matching the supplied user ID. M-Pesa callbacks now complete checkout sessions idempotently and retain the merchant's net amount as pending settlement. Provider refunds, automatic merchant settlements, webhook delivery, and card-payment completion still need their provider/service implementations; see the service gaps below.
+
+### Versioned merchant API — DONE (3/3 routes)
+
+| Method | Java route | Go status |
+|---|---|---|
+| GET | `/api/v1/merchant/balance` | Done |
+| POST | `/api/v1/merchant/charges` | Done |
+| POST | `/api/v1/merchant/transfers` | Done |
+
+These routes use the encrypted merchant secret key (`npy_sec_...` or `npy_test_sk_...`), not a user JWT. Sandbox balance/charge/transfer behavior is simulated; live charges use M-Pesa STK Push, and live transfers reserve settlement funds before initiating M-Pesa B2C. Provider callbacks do not yet finalize merchant API transfer records, so live transfers can remain `PROCESSING`.
 
 ## Remaining missing API routes
 
 `{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
-
-### Versioned merchant API — 3
-
-| Method | Java route |
-|---|---|
-| GET | `/api/v1/merchant/balance` |
-| POST | `/api/v1/merchant/charges` |
-| POST | `/api/v1/merchant/transfers` |
 
 ### Payment rails and provider operations — 11
 
@@ -195,7 +197,7 @@ Merchant secret keys are encrypted at rest and shown only during registration. C
 |---|---|
 | GET | `/api/sandbox/health` |
 
-**Total remaining absent routes: 41.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
+**Total remaining absent routes: 38.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
 
 ## Partial route behavior
 
@@ -236,8 +238,8 @@ The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP,
 
 ### Merchants, audit, administration, and fraud
 
-- **Merchant lifecycle (`MerchantService`)**: `registerMerchant`, `createPaymentLink`, merchant session queries, and `activateMerchant` are implemented. Existing Go business-access routes provide sandbox workspace creation and production-profile registration.
-- **Refunds and settlements (`RefundService`, `SettlementService`)**: wallet-checkout refunds are atomic; Paystack/Stripe provider refunds, M-Pesa/bank settlement dispatch, `processPendingSettlements`, and `settleMerchantRealTime` remain absent. Go retains confirmed checkout amounts in `pending_settlement` rather than claiming an external payout succeeded.
+- **Merchant lifecycle (`MerchantService`)**: registration, payment links, merchant session queries, and activation are implemented. The versioned merchant API authenticates encrypted API keys, simulates sandbox operations, initiates live M-Pesa charges, and reserves funds for live M-Pesa transfers; transfer callbacks do not yet finalize those records.
+- **Refunds and settlements (`RefundService`, `SettlementService`)**: wallet-checkout refunds are atomic; Paystack/Stripe provider refunds, automatic M-Pesa/bank settlements, `processPendingSettlements`, and `settleMerchantRealTime` remain absent. Go retains confirmed checkout amounts in `pending_settlement` unless a merchant API transfer explicitly reserves them for an M-Pesa payout.
 - **Merchant webhooks (`WebhookDeliveryService`)**: `deliverPaymentSuccess`, `deliverRefundSuccess`, `retryFailedDeliveries`, `adminRetry`, and `getFailedDeliveries`, including failed-delivery persistence and scheduled retries.
 - **Administration (`AdminService`)**: the 16 controller routes are implemented in Go HTTP/store code. The admin role guard, privacy-safe lookup, transaction records, GDPR anonymization, merchant approval, legal holds, and webhook retry are covered; Java's unexposed paginated user-directory service method and audit logging are not ported.
 - **Fraud checks (`AntiFraudService`)**: `checkTransaction`, `checkTransactionWithBeneficiary`, and `checkWithdrawal`, including velocity/daily-limit/rapid-fire checks, beneficiary and location signals, soft flags, and fraud blocking.
@@ -297,13 +299,13 @@ The Go schema now includes the email-verification, OTP-secret, and legal-hold fi
 ## Cross-cutting gaps
 
 - **Rate limiting**: Go enforces per-user/per-purpose challenge rate limits in PostgreSQL. Java's broader `RateLimitFilter` behavior remains unimplemented; Redis configuration alone is not rate limiting.
-- **Merchant authentication and authorization**: Java has `MerchantAuthFilter` and merchant API authorization flows; the admin routes now check the authenticated user's current database role, but merchant API authentication remains absent.
+- **Merchant authentication and authorization**: the versioned merchant API validates encrypted secret keys against the current merchant status, separate from user JWTs; admin routes check the authenticated user's current database role.
 - **Sensitive-data encryption**: crypto-wallet private keys and merchant API secrets are encrypted at rest with `SECURITY_ENCRYPTION_KEY`; exchange-key encryption remains absent.
 - **Operational administration**: Java has admin initialization, API documentation configuration, and broader exception/security configuration. The admin routes listed as complete are implemented; initialization, documentation, and broader configuration remain gaps.
 
 ## Java deletion decision
 
-This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 52 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
+This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 38 Java API routes, has a partial withdrawal route, and is missing major service, persistence, provider, security, and scheduled-job behavior. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
 
 ## Source basis
 

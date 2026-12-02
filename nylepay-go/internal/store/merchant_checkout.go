@@ -23,6 +23,7 @@ var (
 	ErrProviderRefundUnavailable     = errors.New("provider refunds are not configured")
 	ErrMerchantAlreadyRegistered     = errors.New("user already has a merchant account")
 	ErrMerchantPaymentNotRefundable  = errors.New("transaction is not a refundable merchant wallet payment")
+	ErrMerchantTransferCurrency      = errors.New("M-Pesa transfers require KES settlement currency")
 )
 
 const merchantColumns = `id, user_id, COALESCE(business_name, ''),
@@ -100,6 +101,184 @@ func (p *Postgres) MerchantByUserID(ctx context.Context, userID int64) (models.M
 func (p *Postgres) MerchantByID(ctx context.Context, merchantID int64) (models.Merchant, error) {
 	return scanMerchant(p.db.QueryRowContext(ctx,
 		`SELECT `+merchantColumns+` FROM merchants WHERE id = $1`, merchantID))
+}
+
+func (p *Postgres) MerchantAPIKeyCandidates(ctx context.Context) ([]models.Merchant, error) {
+	rows, err := p.db.QueryContext(ctx, `
+SELECT id, COALESCE(encrypted_secret_key, ''), COALESCE(status, 'PENDING'),
+       COALESCE(settlement_currency, 'KES'), COALESCE(pending_settlement, 0)
+FROM merchants
+WHERE UPPER(status) IN ('ACTIVE', 'SANDBOX')
+  AND encrypted_secret_key IS NOT NULL
+  AND encrypted_secret_key <> ''
+ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	merchants := make([]models.Merchant, 0)
+	for rows.Next() {
+		var merchant models.Merchant
+		if err := rows.Scan(
+			&merchant.ID, &merchant.EncryptedSecretKey, &merchant.Status,
+			&merchant.SettlementCurrency, &merchant.PendingSettlement,
+		); err != nil {
+			return nil, err
+		}
+		merchants = append(merchants, merchant)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return merchants, nil
+}
+
+func (p *Postgres) ReserveMerchantAPITransfer(
+	ctx context.Context,
+	merchantID int64,
+	amount decimal.Decimal,
+	reference, destination string,
+) (models.Transaction, error) {
+	if amount.Sign() <= 0 {
+		return models.Transaction{}, errors.New("amount must be greater than zero")
+	}
+	if strings.TrimSpace(reference) == "" || strings.TrimSpace(destination) == "" {
+		return models.Transaction{}, errors.New("transfer reference and destination are required")
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return models.Transaction{}, err
+	}
+	defer tx.Rollback()
+
+	merchant, err := scanMerchant(tx.QueryRowContext(ctx,
+		`SELECT `+merchantColumns+` FROM merchants WHERE id = $1 FOR UPDATE`, merchantID))
+	if err != nil {
+		return models.Transaction{}, err
+	}
+	if !strings.EqualFold(merchant.Status, "ACTIVE") {
+		return models.Transaction{}, ErrInactiveAccount
+	}
+	if !strings.EqualFold(merchant.SettlementCurrency, "KES") {
+		return models.Transaction{}, ErrMerchantTransferCurrency
+	}
+	if merchant.PendingSettlement.LessThan(amount) {
+		return models.Transaction{}, ErrInsufficientFunds
+	}
+
+	metadata, err := json.Marshal(map[string]any{
+		"merchantId":  merchant.ID,
+		"destination": destination,
+		"reference":   reference,
+	})
+	if err != nil {
+		return models.Transaction{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE merchants SET pending_settlement = $2
+WHERE id = $1`, merchant.ID, merchant.PendingSettlement.Sub(amount).String()); err != nil {
+		return models.Transaction{}, err
+	}
+
+	var transaction models.Transaction
+	err = tx.QueryRowContext(ctx, `
+INSERT INTO transactions
+    (user_id, type, provider, amount, currency, status, external_id, metadata)
+VALUES ($1, 'MERCHANT_API_TRANSFER', 'MPESA', $2, $3, 'PROCESSING', $4, $5)
+RETURNING id, user_id, type, provider, amount, currency, status, timestamp,
+          COALESCE(external_id, ''), COALESCE(metadata, '')`,
+		merchant.UserID, amount.Neg().String(), merchant.SettlementCurrency,
+		reference, string(metadata),
+	).Scan(
+		&transaction.ID, &transaction.UserID, &transaction.Type, &transaction.Provider,
+		&transaction.Amount, &transaction.Currency, &transaction.Status, &transaction.Timestamp,
+		&transaction.ExternalID, &transaction.Metadata,
+	)
+	if err != nil {
+		return models.Transaction{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return models.Transaction{}, err
+	}
+	return transaction, nil
+}
+
+func (p *Postgres) CompleteMerchantAPITransfer(
+	ctx context.Context,
+	transactionID int64,
+	providerResponse map[string]any,
+	failed bool,
+) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var transactionType, status, metadata string
+	var amount decimal.Decimal
+	if err := tx.QueryRowContext(ctx, `
+SELECT type, status, amount, COALESCE(metadata, '')
+FROM transactions WHERE id = $1 FOR UPDATE`, transactionID).Scan(
+		&transactionType, &status, &amount, &metadata,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if transactionType != "MERCHANT_API_TRANSFER" {
+		return errors.New("transaction is not a merchant API transfer")
+	}
+	if !strings.EqualFold(status, "PROCESSING") {
+		return nil
+	}
+
+	var details map[string]any
+	if err := json.Unmarshal([]byte(metadata), &details); err != nil {
+		return err
+	}
+	if details == nil {
+		return errors.New("merchant transfer metadata is empty")
+	}
+	details["providerResponse"] = providerResponse
+	nextStatus := "PROCESSING"
+	if failed {
+		var reference struct {
+			MerchantID int64 `json:"merchantId"`
+		}
+		if err := json.Unmarshal([]byte(metadata), &reference); err != nil {
+			return err
+		}
+		if reference.MerchantID <= 0 {
+			return errors.New("merchant transfer metadata has no valid merchant ID")
+		}
+		result, err := tx.ExecContext(ctx, `
+UPDATE merchants SET pending_settlement = pending_settlement + $2
+WHERE id = $1`, reference.MerchantID, amount.Abs().String())
+		if err != nil {
+			return err
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if updated == 0 {
+			return ErrNotFound
+		}
+		nextStatus = "FAILED"
+	}
+	encodedMetadata, err := json.Marshal(details)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE transactions SET status = $2, metadata = $3, updated_at = CURRENT_TIMESTAMP
+WHERE id = $1`, transactionID, nextStatus, string(encodedMetadata)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (p *Postgres) UpdateMerchantSettlementAccount(
