@@ -219,6 +219,101 @@ func TestB2CInitiationFailureClassification(t *testing.T) {
 	}
 }
 
+func TestInitiateB2BUsesTillAndPaybillContracts(t *testing.T) {
+	tests := []struct {
+		commandID string
+		recipient string
+		account   string
+		idType    string
+	}{
+		{"BusinessBuyGoods", "123456", "NPY_TILL_ABC123", "2"},
+		{"BusinessPayBill", "654321", "invoice-17", "4"},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth/v1/generate" {
+			_, _ = w.Write([]byte(`{"access_token":"access-token"}`))
+			return
+		}
+		if r.URL.Path != "/mpesa/b2b/v1/paymentrequest" {
+			http.NotFound(w, r)
+			return
+		}
+		assertBearerAndJSON(t, r)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		for _, test := range tests {
+			if body["CommandID"] != test.commandID {
+				continue
+			}
+			if body["Initiator"] != "nylepay" || body["SecurityCredential"] != "encoded-credential" ||
+				body["SenderIdentifierType"] != "4" || body["RecieverIdentifierType"] != test.idType ||
+				body["Amount"] != float64(250) || body["PartyA"] != "174379" ||
+				body["PartyB"] != test.recipient || body["AccountReference"] != test.account ||
+				body["Remarks"] != "test payment" ||
+				body["QueueTimeOutURL"] != "https://payments.example.test/api/payments/webhook/mpesa/timeout?token=callback-secret-with-at-least-32-bytes" ||
+				body["ResultURL"] != "https://payments.example.test/api/payments/webhook/mpesa/b2b?token=callback-secret-with-at-least-32-bytes" {
+				t.Errorf("unexpected B2B body for %s: %#v", test.commandID, body)
+			}
+			_, _ = w.Write([]byte(`{"ResponseCode":"0","ConversationID":"B2B_123","OriginatorConversationID":"B2B_ORIG_123"}`))
+			return
+		}
+		t.Errorf("unexpected B2B command: %#v", body)
+	}))
+	defer server.Close()
+
+	cfg := testB2CConfig()
+	cfg.B2BResultURL = "https://payments.example.test/api/payments/webhook/mpesa/b2b"
+	client := NewClient(cfg, server.Client(), server.URL)
+	for _, test := range tests {
+		result, err := client.InitiateB2B(context.Background(), test.commandID, test.recipient,
+			test.account, decimal.NewFromInt(250), "test payment")
+		if err != nil {
+			t.Fatalf("%s initiation failed: %v", test.commandID, err)
+		}
+		if result["ResponseCode"] != "0" || result["ConversationID"] != "B2B_123" {
+			t.Fatalf("unexpected %s response: %#v", test.commandID, result)
+		}
+	}
+}
+
+func TestB2BInitiationRejectsFractionalAmountsAndClassifiesProviderFailures(t *testing.T) {
+	client := NewClient(testB2CConfig(), nil, "https://api.safaricom.example")
+	if _, err := client.InitiateB2B(context.Background(), "BusinessPayBill", "123456",
+		"ref-1", decimal.RequireFromString("10.25"), "test"); err == nil {
+		t.Fatal("fractional B2B amount unexpectedly accepted")
+	}
+
+	for _, test := range []struct {
+		name       string
+		status     int
+		wantRefund bool
+	}{
+		{name: "explicit rejection", status: http.StatusBadRequest, wantRefund: true},
+		{name: "provider server error is ambiguous", status: http.StatusInternalServerError, wantRefund: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/oauth/v1/generate" {
+					_, _ = w.Write([]byte(`{"access_token":"access-token"}`))
+					return
+				}
+				http.Error(w, "provider response", test.status)
+			}))
+			defer server.Close()
+			cfg := testB2CConfig()
+			cfg.B2BResultURL = "https://payments.example.test/api/payments/webhook/mpesa/b2b"
+			provider := NewClient(cfg, server.Client(), server.URL)
+			_, err := provider.InitiateB2B(context.Background(), "BusinessPayBill", "123456",
+				"ref-1", decimal.NewFromInt(100), "test")
+			if err == nil || IsDefinitiveB2BFailure(err) != test.wantRefund {
+				t.Fatalf("error=%v definitive=%t, want definitive=%t", err, IsDefinitiveB2BFailure(err), test.wantRefund)
+			}
+		})
+	}
+}
+
 func TestNormalizePhoneNumber(t *testing.T) {
 	tests := map[string]string{
 		"0712345678":    "254712345678",
@@ -272,6 +367,7 @@ func testB2CConfig() config.MpesaConfig {
 		SecurityCredential: "encoded-credential",
 		ResultURL:          "https://payments.example.test/api/payments/webhook/mpesa/result",
 		TimeoutURL:         "https://payments.example.test/api/payments/webhook/mpesa/timeout",
+		B2BResultURL:       "https://payments.example.test/api/payments/webhook/mpesa/b2b",
 		WebhookSecret:      "callback-secret-with-at-least-32-bytes",
 	}
 }

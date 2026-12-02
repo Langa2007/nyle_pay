@@ -446,9 +446,10 @@ func (s *Server) mpesaB2BWebhook(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &payload) {
 		return
 	}
-	conversationID := firstPaymentValue(payload, "ConversationID")
-	originatorID := firstPaymentValue(payload, "OriginatorConversationID")
-	resultCode := firstPaymentValue(payload, "ResultCode")
+	details := mpesaDisbursementDetails(payload)
+	conversationID := mpesaString(details["ConversationID"])
+	originatorID := mpesaString(details["OriginatorConversationID"])
+	resultCode := mpesaString(details["ResultCode"])
 	if (conversationID == "" && originatorID == "") || resultCode == "" {
 		http.Error(w, "Invalid B2B callback", http.StatusBadRequest)
 		return
@@ -458,7 +459,21 @@ func (s *Server) mpesaB2BWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid B2B callback", http.StatusBadRequest)
 		return
 	}
-	processed, err := s.processPaymentCallback(r, []string{conversationID, originatorID}, "MPESA_B2B", code == 0, payload)
+	references := []string{conversationID, originatorID, mpesaString(details["TransactionID"])}
+	if backend, ok := s.backend.(localMpesaCallbackStore); ok {
+		processed, localErr := backend.ProcessLocalMpesaPaymentCallback(
+			r.Context(), references, false, resultCode, details,
+		)
+		if localErr == nil {
+			writePaymentCallbackResult(w, processed)
+			return
+		}
+		if !errors.Is(localErr, store.ErrNotFound) {
+			writePaymentCallbackError(w, localErr)
+			return
+		}
+	}
+	processed, err := s.processPaymentCallback(r, references, "MPESA_B2B", code == 0, details)
 	if err != nil {
 		writePaymentCallbackError(w, err)
 		return

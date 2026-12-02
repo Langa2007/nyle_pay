@@ -128,6 +128,10 @@ type mpesaB2CProvider interface {
 	InitiateB2C(context.Context, string, decimal.Decimal, string) (map[string]any, error)
 }
 
+type localMpesaB2BProvider interface {
+	InitiateB2B(context.Context, string, string, string, decimal.Decimal, string) (map[string]any, error)
+}
+
 type mpesaB2CCallbackTokenVerifier interface {
 	VerifyB2CCallbackToken(string) bool
 }
@@ -289,6 +293,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/payments/deposit/mpesa", s.mpesaDeposit)
 	mux.HandleFunc("POST /api/payments/deposit/bank", s.bankDeposit)
 	mux.HandleFunc("POST /api/payments/withdraw", s.mpesaWithdraw)
+	mux.HandleFunc("POST /api/payments/local/till", s.localMpesaTill)
+	mux.HandleFunc("POST /api/payments/local/paybill", s.localMpesaPaybill)
+	mux.HandleFunc("POST /api/payments/local/pochi", s.localMpesaPochi)
+	mux.HandleFunc("POST /api/payments/local/send", s.localMpesaSend)
 	mux.HandleFunc("POST /api/payments/webhook/mpesa", s.mpesaWebhook)
 	mux.HandleFunc("POST /api/payments/webhook/mpesa/result", s.mpesaResultWebhook)
 	mux.HandleFunc("POST /api/payments/webhook/mpesa/timeout", s.mpesaTimeoutWebhook)
@@ -853,6 +861,35 @@ func (s *Server) mpesaDisbursementWebhook(w http.ResponseWriter, r *http.Request
 			writeText(w, http.StatusOK, "Result processed successfully")
 		}
 		return
+	}
+	if localBackend, ok := s.backend.(localMpesaCallbackStore); ok {
+		_, localErr := localBackend.ProcessLocalMpesaPaymentCallback(
+			r.Context(),
+			[]string{
+				mpesaString(details["ConversationID"]),
+				mpesaString(details["OriginatorConversationID"]),
+				mpesaString(details["TransactionID"]),
+			},
+			timeout,
+			mpesaString(details["ResultCode"]),
+			details,
+		)
+		if localErr == nil {
+			if timeout {
+				writeText(w, http.StatusOK, "Timeout processed successfully")
+			} else {
+				writeText(w, http.StatusOK, "Result processed successfully")
+			}
+			return
+		}
+		if !errors.Is(localErr, store.ErrNotFound) {
+			if timeout {
+				writeText(w, http.StatusServiceUnavailable, "Error processing timeout callback")
+			} else {
+				writeText(w, http.StatusServiceUnavailable, "Error processing result callback")
+			}
+			return
+		}
 	}
 	_, err := backend.ProcessMpesaWithdrawalCallback(
 		r.Context(),
@@ -1638,6 +1675,17 @@ func writeFinancialError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "Insufficient balance")
 	case errors.Is(err, store.ErrInactiveAccount):
 		writeError(w, http.StatusBadRequest, "Account cannot initiate outgoing transactions")
+	case errors.Is(err, store.ErrKYCTransactionLimit):
+		writeError(w, http.StatusBadRequest,
+			"Transaction blocked: KYC not verified or monthly limit exceeded. Complete KYC at /api/kyc/submit to increase your limits.")
+	case errors.Is(err, store.ErrFraudVelocityLimit):
+		writeError(w, http.StatusBadRequest,
+			"Too many transactions. You have exceeded 10 transactions per hour. Please wait before trying again.")
+	case errors.Is(err, store.ErrFraudRapidFire):
+		writeError(w, http.StatusBadRequest,
+			"Suspicious rapid transaction pattern detected. Please wait before trying again.")
+	case errors.Is(err, store.ErrFraudDailyLimit):
+		writeError(w, http.StatusBadRequest, "Daily transaction limit exceeded.")
 	default:
 		writeError(w, http.StatusBadRequest, err.Error())
 	}

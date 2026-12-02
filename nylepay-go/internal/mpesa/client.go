@@ -38,6 +38,12 @@ type B2CInitiationError struct {
 	err         error
 }
 
+type B2BInitiationError struct {
+	requestSent bool
+	definitive  bool
+	err         error
+}
+
 func (e *B2CInitiationError) Error() string {
 	return e.err.Error()
 }
@@ -46,8 +52,21 @@ func (e *B2CInitiationError) Unwrap() error {
 	return e.err
 }
 
+func (e *B2BInitiationError) Error() string {
+	return e.err.Error()
+}
+
+func (e *B2BInitiationError) Unwrap() error {
+	return e.err
+}
+
 func IsDefinitiveB2CFailure(err error) bool {
 	var initiationError *B2CInitiationError
+	return errors.As(err, &initiationError) && (!initiationError.requestSent || initiationError.definitive)
+}
+
+func IsDefinitiveB2BFailure(err error) bool {
+	var initiationError *B2BInitiationError
 	return errors.As(err, &initiationError) && (!initiationError.requestSent || initiationError.definitive)
 }
 
@@ -167,6 +186,66 @@ func (c *Client) InitiateB2C(ctx context.Context, phone string, amount decimal.D
 	return result, nil
 }
 
+func (c *Client) InitiateB2B(
+	ctx context.Context,
+	commandID, recipient, accountReference string,
+	amount decimal.Decimal,
+	remarks string,
+) (map[string]any, error) {
+	commandID = strings.TrimSpace(commandID)
+	if commandID != "BusinessBuyGoods" && commandID != "BusinessPayBill" {
+		return nil, &B2BInitiationError{err: errors.New("unsupported M-Pesa B2B command")}
+	}
+	recipient = strings.TrimSpace(recipient)
+	accountReference = strings.TrimSpace(accountReference)
+	if recipient == "" || accountReference == "" {
+		return nil, &B2BInitiationError{err: errors.New("M-Pesa B2B recipient and account reference are required")}
+	}
+	if amount.Sign() <= 0 || !amount.Equal(amount.Truncate(0)) {
+		return nil, &B2BInitiationError{err: errors.New("M-Pesa B2B amount must be a positive whole number")}
+	}
+	if err := c.validateB2BConfig(); err != nil {
+		return nil, &B2BInitiationError{err: err}
+	}
+	token, err := c.accessToken(ctx)
+	if err != nil {
+		return nil, &B2BInitiationError{err: err}
+	}
+	if strings.TrimSpace(remarks) == "" {
+		remarks = "NylePay local payment"
+	}
+	body := map[string]any{
+		"Initiator":              c.config.InitiatorName,
+		"SecurityCredential":     c.config.SecurityCredential,
+		"CommandID":              commandID,
+		"SenderIdentifierType":   "4",
+		"RecieverIdentifierType": "4",
+		"Amount":                 amount.IntPart(),
+		"PartyA":                 c.config.Shortcode,
+		"PartyB":                 recipient,
+		"Remarks":                remarks,
+		"QueueTimeOutURL":        callbackURLWithToken(c.config.TimeoutURL, c.config.WebhookSecret),
+		"ResultURL":              callbackURLWithToken(c.config.B2BResultURL, c.config.WebhookSecret),
+		"AccountReference":       accountReference,
+	}
+	if commandID == "BusinessBuyGoods" {
+		body["RecieverIdentifierType"] = "2"
+	}
+	result, err := c.providerRequest(ctx, http.MethodPost, "/mpesa/b2b/v1/paymentrequest", token, body)
+	if err != nil {
+		definitive := false
+		var statusError *HTTPStatusError
+		if errors.As(err, &statusError) && statusError.StatusCode >= 400 && statusError.StatusCode < 500 {
+			definitive = true
+		}
+		return nil, &B2BInitiationError{requestSent: true, definitive: definitive, err: err}
+	}
+	if result == nil {
+		result = make(map[string]any)
+	}
+	return result, nil
+}
+
 func decimalPreservingScale(amount decimal.Decimal) string {
 	exponent := amount.Exponent()
 	if exponent < 0 && exponent >= -18 {
@@ -237,6 +316,22 @@ func (c *Client) validateB2CConfig() error {
 	if len([]byte(strings.TrimSpace(c.config.WebhookSecret))) < 32 ||
 		!validCallbackURL(c.config.ResultURL) || !validCallbackURL(c.config.TimeoutURL) {
 		return errors.New("M-Pesa B2C callback URLs are not configured")
+	}
+	return nil
+}
+
+func (c *Client) validateB2BConfig() error {
+	if err := c.validateCredentials(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.config.InitiatorName) == "" ||
+		strings.TrimSpace(c.config.SecurityCredential) == "" ||
+		strings.EqualFold(strings.TrimSpace(c.config.SecurityCredential), "your-security-credential") {
+		return errors.New("M-Pesa B2B credentials are not configured")
+	}
+	if len([]byte(strings.TrimSpace(c.config.WebhookSecret))) < 32 ||
+		!validCallbackURL(c.config.B2BResultURL) || !validCallbackURL(c.config.TimeoutURL) {
+		return errors.New("M-Pesa B2B callback URLs are not configured")
 	}
 	return nil
 }
