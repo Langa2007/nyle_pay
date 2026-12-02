@@ -62,7 +62,7 @@ func main() {
 	mpesaClient := mpesa.NewClient(cfg.Mpesa, nil, "")
 	emailSender := email.NewResendClient(cfg.Providers.Resend, nil)
 	smsSender := sms.NewAfricaTalkingClient(cfg.Providers.AfricaTalking, nil)
-	handler := httpapi.NewWithUserIdentityProviders(
+	api := httpapi.NewWithUserIdentityProviders(
 		repository,
 		cfg.JWTSecret,
 		time.Duration(cfg.JWTExpiration)*time.Millisecond,
@@ -77,7 +77,9 @@ func main() {
 			CheckoutDomain:      cfg.CheckoutDomain,
 			PaystackPublicKey:   cfg.Providers.Paystack.PublicKey,
 		},
-	).Handler()
+	)
+	api.ConfigurePaymentWebhookSecrets(cfg.Mpesa.WebhookSecret, cfg.Providers.Flutterwave.WebhookSecret)
+	handler := api.Handler()
 	addr := cfg.Address + ":" + cfg.Port
 	log.Printf("nylepay (go) listening on %s", addr)
 	server := &http.Server{

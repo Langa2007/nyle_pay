@@ -769,6 +769,28 @@ SELECT `+userColumns+`
 FROM users WHERE id = $1`, id))
 }
 
+func (p *Postgres) UserByIdentifier(ctx context.Context, identifier string) (models.User, error) {
+	identifier = strings.TrimSpace(identifier)
+	queries := []string{
+		`SELECT ` + userColumns + ` FROM users WHERE LOWER(email) = LOWER($1)`,
+		`SELECT ` + userColumns + ` FROM users WHERE account_number = $1`,
+		`SELECT ` + userColumns + ` FROM users WHERE mpesa_number = $1`,
+	}
+	for _, query := range queries {
+		user, err := scanUser(p.db.QueryRowContext(ctx, query, identifier))
+		if err == nil {
+			return user, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return models.User{}, err
+		}
+	}
+	if id, parseErr := strconv.ParseInt(identifier, 10, 64); parseErr == nil && id > 0 {
+		return p.UserByID(ctx, id)
+	}
+	return models.User{}, ErrNotFound
+}
+
 func (p *Postgres) UpdateMpesaNumber(ctx context.Context, userID int64, number string) (models.User, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1827,8 +1849,12 @@ func (p *Postgres) Convert(ctx context.Context, userID int64, fromCurrency, toCu
 	if err := checkOutgoingAccountStatus(status); err != nil {
 		return decimal.Zero, decimal.Zero, err
 	}
-	converted := amount.Mul(rate)
-	converted = converted.Sub(converted.Mul(decimal.NewFromFloat(0.01)))
+	if rate.Sign() <= 0 {
+		return decimal.Zero, decimal.Zero, errors.New("exchange rate must be greater than zero")
+	}
+	grossConverted := amount.Mul(rate)
+	fee := grossConverted.Mul(decimal.NewFromFloat(0.01))
+	converted := grossConverted.Sub(fee)
 	if fromCurrency == toCurrency {
 		balance, err := balanceForUpdate(ctx, tx, walletID, fromCurrency)
 		if err != nil {
@@ -1839,6 +1865,9 @@ func (p *Postgres) Convert(ctx context.Context, userID int64, fromCurrency, toCu
 		}
 		balance = balance.Sub(amount).Add(converted)
 		if err = setBalance(ctx, tx, walletID, fromCurrency, balance); err != nil {
+			return decimal.Zero, decimal.Zero, err
+		}
+		if err := recordConversionLedger(ctx, tx, userID, fromCurrency, toCurrency, amount, rate, converted, fee); err != nil {
 			return decimal.Zero, decimal.Zero, err
 		}
 		if err = tx.Commit(); err != nil {
@@ -1865,10 +1894,56 @@ func (p *Postgres) Convert(ctx context.Context, userID int64, fromCurrency, toCu
 	if err = setBalance(ctx, tx, walletID, toCurrency, toBalance); err != nil {
 		return decimal.Zero, decimal.Zero, err
 	}
+	if err := recordConversionLedger(ctx, tx, userID, fromCurrency, toCurrency, amount, rate, converted, fee); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
 	if err = tx.Commit(); err != nil {
 		return decimal.Zero, decimal.Zero, err
 	}
 	return converted, rate, nil
+}
+
+func recordConversionLedger(
+	ctx context.Context,
+	tx *sql.Tx,
+	userID int64,
+	fromCurrency, toCurrency string,
+	amount, rate, converted, fee decimal.Decimal,
+) error {
+	transactionCode, err := newTransactionCode("CNV")
+	if err != nil {
+		return err
+	}
+	externalID := fmt.Sprintf("CVT_%d_%d", time.Now().UnixNano(), userID)
+	metadata, err := json.Marshal(map[string]string{
+		"toCurrency":      toCurrency,
+		"exchangeRate":    rate.String(),
+		"convertedAmount": converted.String(),
+		"fee":             fee.String(),
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO transactions
+    (user_id, type, provider, amount, currency, status, external_id, transaction_code, metadata)
+VALUES ($1, 'CONVERSION', 'EXCHANGE', $2, $3, 'COMPLETED', $4, $5, $6)`,
+		userID, amount.String(), fromCurrency, externalID, transactionCode, string(metadata)); err != nil {
+		return err
+	}
+	if fee.Sign() <= 0 {
+		return nil
+	}
+	feeCode, err := newTransactionCode("FEE")
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO transactions
+    (user_id, type, provider, amount, currency, status, external_id, transaction_code)
+VALUES ($1, 'FEE', 'EXCHANGE', $2, $3, 'COMPLETED', $4, $5)`,
+		userID, fee.Neg().String(), toCurrency, "FEE_"+externalID, feeCode)
+	return err
 }
 
 func balanceForUpdate(ctx context.Context, tx *sql.Tx, walletID int64, currency string) (decimal.Decimal, error) {

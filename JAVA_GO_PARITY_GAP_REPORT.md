@@ -9,8 +9,8 @@
 At the time of this comparison:
 
 - Java registers **110 method-level controller routes** across 20 controllers.
-- Go registers **71 `/api/...` routes** (plus `GET /healthz` and the hosted checkout route).
-- Matching by HTTP method and route pattern, **38 Java routes remain absent from Go**.
+- Go registers **82 `/api/...` routes** (plus `GET /healthz` and the hosted checkout route).
+- Matching by HTTP method and route pattern, **27 Java routes remain absent from Go**.
 - One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
 - Route matching alone does not establish request/response or business-rule parity for other matching routes.
 
@@ -115,25 +115,27 @@ Merchant secret keys are encrypted at rest and shown only during registration. C
 
 These routes use the encrypted merchant secret key (`npy_sec_...` or `npy_test_sk_...`), not a user JWT. Sandbox balance/charge/transfer behavior is simulated; live charges use M-Pesa STK Push, and live transfers reserve settlement funds before initiating M-Pesa B2C. Provider callbacks do not yet finalize merchant API transfer records, so live transfers can remain `PROCESSING`.
 
+### Payment rails and provider operations — ROUTES WIRED; SERVICE PARITY PARTIAL
+
+| Method | Java route | Go status |
+|---|---|---|
+| POST | `/api/payments/bank/link` | Route wired; returns 503 until Flutterwave account resolution and bank-detail storage are implemented |
+| POST | `/api/payments/bank/route-to-mpesa` | Route wired; returns 503 until the bank transfer and M-Pesa dispatch providers are implemented |
+| POST | `/api/payments/visa/send` | Route wired; returns 503 until a Visa payout provider is available |
+| POST | `/api/payments/transfer` | Wallet transfer works with authenticated sender ownership and Java recipient identifiers; Java transfer fee policy and receipt fields are not yet matched |
+| POST | `/api/payments/transactions/{id}/reversal-requests` | Done; sender ownership, completed-transfer checks, and single-workflow reversal metadata are persisted |
+| POST | `/api/payments/convert` | Done; Java fixed-rate pairs and the 1% conversion fee are applied and ledgered; live FX refresh and Java receipt fields are not implemented |
+| POST | `/api/payments/webhook/mpesa/b2b` | Done; requires the configured M-Pesa webhook secret and processes matching transactions idempotently |
+| POST | `/api/payments/webhook/bank` | Done; validates Flutterwave's configured `X-Verif-Hash` and processes matching bank transactions idempotently |
+| POST | `/api/payments/cex/connect` | Route wired; returns 503 until encrypted exchange credential storage and Binance/Bybit clients are implemented |
+| GET | `/api/payments/cex/{userId}/balances` | Route wired; returns 503 until exchange providers are implemented |
+| POST | `/api/payments/cex/withdraw` | Route wired; returns 503 until exchange trading and withdrawal providers are implemented |
+
+Unavailable provider operations fail explicitly instead of returning simulated success. The callback secrets are passed from environment-backed configuration; no secrets are included in responses or logs. Wallet transfer fee policy/receipt parity and live provider services remain gaps, so these routes do **not** make Java deletion safe.
+
 ## Remaining missing API routes
 
 `{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
-
-### Payment rails and provider operations — 11
-
-| Method | Java route |
-|---|---|
-| POST | `/api/payments/bank/link` |
-| POST | `/api/payments/bank/route-to-mpesa` |
-| POST | `/api/payments/visa/send` |
-| POST | `/api/payments/transfer` |
-| POST | `/api/payments/transactions/{id}/reversal-requests` |
-| POST | `/api/payments/convert` |
-| POST | `/api/payments/webhook/mpesa/b2b` |
-| POST | `/api/payments/webhook/bank` |
-| POST | `/api/payments/cex/connect` |
-| GET | `/api/payments/cex/{userId}/balances` |
-| POST | `/api/payments/cex/withdraw` |
 
 ### Local M-Pesa payments — 4
 
@@ -223,16 +225,16 @@ The Java service layer contains 42 source files. Go has core auth, M-Pesa, HTTP,
 - **Route quote/execution (`RouteQuoteService`, `RouteExecutionService`)**: `quote`, `normalizeRail`, `normalizeAsset`, `normalizeCountry`, and `execute`, including route status lookup.
 - **Fees (`RouteFeePolicy`)**: `quote`, `calculate`, and `getPercent` by rail, currency, and merchant.
 - **Provider adapters**: `AirtelMoneyRoutingService.collect`/`payout`, `PesaLinkRoutingService.payout`, and `PayPalRoutingService.createCheckoutOrder`/`payout`. Java's Airtel Money and PesaLink live-mode adapters are themselves stubs, as noted above.
-- **Cross-rail movement (`ExchangeRoutingService`)**: `moveBankToMpesa` and `moveCexToBank`.
-- **FX service (`FxRateService`)**: live `getRate` behavior and scheduled rate refresh/caching. Go's conversion route is not a substitute for this Java service without behavioral verification.
-- **Bank transfer (`BankTransferService`)**: `initiateLocalBankTransfer` and `resolveAccount`, backed in Java by Flutterwave.
-- **Flutterwave provider (`services/providers/FlutterwaveService`)**: transfer initiation, account resolution, and webhook-signature verification are not implemented in Go. Go Flutterwave configuration fields alone do not provide these operations.
+- **Cross-rail movement (`ExchangeRoutingService`)**: `moveBankToMpesa` is routed but unavailable until its bank-transfer and M-Pesa dispatch providers are implemented; `moveCexToBank` remains absent.
+- **FX service (`FxRateService`)**: Go conversion now uses Java's fixed currency pairs and 1% fee and records conversion/fee ledger entries. Live `getRate` behavior and scheduled rate refresh/caching remain absent.
+- **Bank transfer (`BankTransferService`)**: `initiateLocalBankTransfer` and `resolveAccount`, backed in Java by Flutterwave, remain unavailable in Go.
+- **Flutterwave provider (`services/providers/FlutterwaveService`)**: bank webhook signature validation is implemented using `X-Verif-Hash`; transfer initiation and account resolution remain absent. Go Flutterwave configuration fields alone do not provide those operations.
 
 ### Payments, cards, crypto, and exchanges
 
 - **Card processing**: `CardPaymentService.initiatePaystackDeposit`, `initiateStripeDeposit`, `processPaystackPaymentSuccess`, and `processStripePaymentSuccess`; Paystack `initializeTransaction`, `verifyTransaction`, `refund`, and `verifyWebhookSignature`; Stripe `createPaymentIntent`, `refund`, and `verifyWebhook`.
 - **Crypto exchange (`CryptoExchangeService`)**: `processIncomingDeposit`, `getOrCreateDepositAddress`, `withdrawToExternal`, `getExchangeRate`, and `swapCrypto`.
-- **CEX integrations**: Binance/Bybit API clients and provider implementations, including `verifyConnection`, `fetchBalances`, `placeMarketOrder`, `sellToFiat`, `withdrawOnChain`, and `externalWithdraw`; `CexRoutingService.linkAccount`, `getAggregatedBalances`, and `autoRouteToMpesa`.
+- **CEX integrations**: Binance/Bybit API clients and provider implementations, including `verifyConnection`, `fetchBalances`, `placeMarketOrder`, `sellToFiat`, `withdrawOnChain`, and `externalWithdraw`; `CexRoutingService.linkAccount`, `getAggregatedBalances`, and `autoRouteToMpesa`. The Go routes return explicit 503 responses until these services and encrypted credential persistence exist.
 - **On-chain operations (`OnChainDepositService`, `OnChainWithdrawalService`)**: `verifyWebhookSignature`, `recordIncomingDeposit`, `finaliseDeposit`, `initiateWithdrawal`, and `confirmAndDispatch`.
 - **Expanded M-Pesa service operations**: `registerURLs`, `simulateC2B`, `getAccountBalance`, `payToTill`, `payToPaybill`, `payToPochi`, `validateCallback`, `extractTransactionDetails`, and `extractDisbursementDetails` are not exposed by Go routes.
 
@@ -263,7 +265,7 @@ This accounts for all **42 Java service-layer source files**. "Core counterpart"
 | Core services | `EmailService` | Partial: welcome, business verification, reset, and OTP email are wired; transaction notifications remain absent |
 | Core services | `MpesaService` | Partial: core M-Pesa deposit/withdrawal and M-Pesa number verification exist; additional Java operations are listed above |
 | Core services | `AuthenticatedUserResolver`, `CustomUserDetailsService`, `JwtService` | Related user lookup/auth/token functions exist in Go handlers/auth; full behavior parity has not been established |
-| Core services | `TransactionService`, `UserService`, `WalletService` | Partial: basic transaction, user, balance, transfer, conversion, and encrypted EVM wallet creation paths exist; other workflows listed in this report remain missing |
+| Core services | `TransactionService`, `UserService`, `WalletService` | Partial: basic transaction, user, balance, transfer, conversion, reversal-request, callback settlement, and encrypted EVM wallet paths exist; transfer fee/receipt parity and other workflows listed in this report remain missing |
 | `services/routing` | `AirtelMoneyRoutingService`, `ExchangeRoutingService`, `PayPalRoutingService`, `PesaLinkRoutingService`, `RouteExecutionService`, `RouteFeePolicy`, `RouteQuoteService` | No equivalent routing service package |
 | `services/card` | `CardPaymentService`, `PaystackCardService`, `StripeCardService` | No equivalent card service package |
 | `services/cex` | `BinanceProviderImpl`, `BybitApiClient`, `BybitProviderImpl`, `CexRoutingService`, `ICexProvider` | No equivalent CEX service/provider package |

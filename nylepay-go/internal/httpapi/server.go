@@ -64,6 +64,8 @@ type Server struct {
 	bankCollection      config.BankCollectionConfig
 	identityProvider    identity.SmileSubmitter
 	encryptionSecretKey string
+	mpesaWebhookSecret  string
+	bankWebhookSecret   string
 }
 
 type UserIdentityOptions struct {
@@ -287,6 +289,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/payments/webhook/mpesa", s.mpesaWebhook)
 	mux.HandleFunc("POST /api/payments/webhook/mpesa/result", s.mpesaResultWebhook)
 	mux.HandleFunc("POST /api/payments/webhook/mpesa/timeout", s.mpesaTimeoutWebhook)
+	mux.HandleFunc("POST /api/payments/bank/link", s.linkBank)
+	mux.HandleFunc("POST /api/payments/bank/route-to-mpesa", s.routeBankToMpesa)
+	mux.HandleFunc("POST /api/payments/visa/send", s.visaSend)
+	mux.HandleFunc("POST /api/payments/transfer", s.paymentTransfer)
+	mux.HandleFunc("POST /api/payments/transactions/{id}/reversal-requests", s.requestPaymentReversal)
+	mux.HandleFunc("POST /api/payments/convert", s.paymentConvert)
+	mux.HandleFunc("POST /api/payments/webhook/mpesa/b2b", s.mpesaB2BWebhook)
+	mux.HandleFunc("POST /api/payments/webhook/bank", s.bankWebhook)
+	mux.HandleFunc("POST /api/payments/cex/connect", s.connectCEX)
+	mux.HandleFunc("GET /api/payments/cex/{userId}/balances", s.cexBalances)
+	mux.HandleFunc("POST /api/payments/cex/withdraw", s.cexWithdraw)
 	mux.HandleFunc("GET /api/admin/metrics", s.adminOnly(s.adminMetrics))
 	mux.HandleFunc("GET /api/admin/transactions", s.adminOnly(s.adminTransactions))
 	mux.HandleFunc("PUT /api/admin/transactions/{id}/status", s.adminOnly(s.adminUpdateTransactionStatus))
@@ -341,6 +354,8 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			r.URL.Path == "/api/payments/webhook/mpesa" ||
 			r.URL.Path == "/api/payments/webhook/mpesa/result" ||
 			r.URL.Path == "/api/payments/webhook/mpesa/timeout" ||
+			r.URL.Path == "/api/payments/webhook/mpesa/b2b" ||
+			r.URL.Path == "/api/payments/webhook/bank" ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/merchant/") ||
 			strings.HasPrefix(r.URL.Path, "/api/merchant/pay/") ||
 			strings.HasPrefix(r.URL.Path, "/checkout/") {
@@ -1590,11 +1605,23 @@ func conversionRate(from, to string) decimal.Decimal {
 	case from == "ETH" && to == "USD":
 		return decimal.NewFromInt(3000)
 	case from == "USD" && to == "ETH":
-		return decimal.NewFromInt(1).DivRound(decimal.NewFromInt(3000), 8)
+		return decimal.RequireFromString("0.0003")
 	case from == "KSH" && to == "USD":
 		return decimal.NewFromFloat(0.0067)
 	case from == "USD" && to == "KSH":
 		return decimal.NewFromInt(150)
+	case from == "KSH" && to == "ETH":
+		return decimal.RequireFromString("0.00002")
+	case from == "ETH" && to == "KSH":
+		return decimal.NewFromInt(450000)
+	case from == "USD" && to == "BTC":
+		return decimal.RequireFromString("0.000022")
+	case from == "BTC" && to == "USD":
+		return decimal.NewFromInt(45000)
+	case from == "ETH" && to == "BTC":
+		return decimal.RequireFromString("0.067")
+	case from == "BTC" && to == "ETH":
+		return decimal.NewFromInt(15)
 	default:
 		return decimal.NewFromInt(1)
 	}
