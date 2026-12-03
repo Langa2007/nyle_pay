@@ -9,6 +9,7 @@ class UserProfile {
     required this.kycLevel,
     required this.biometricsEnabled,
     this.token = '',
+    this.refreshToken = '',
     this.userId,
   });
 
@@ -32,6 +33,7 @@ class UserProfile {
       kycLevel: (json['kycLevel'] ?? 'Email confirmed').toString(),
       biometricsEnabled: json['biometricsEnabled'] != false,
       token: (json['token'] ?? '').toString(),
+      refreshToken: (json['refreshToken'] ?? '').toString(),
       userId: json['userId'] is int ? json['userId'] as int : null,
     );
   }
@@ -43,6 +45,7 @@ class UserProfile {
   final String kycLevel;
   final bool biometricsEnabled;
   final String token;
+  final String refreshToken;
   final int? userId;
 
   Map<String, dynamic> toJson() {
@@ -54,6 +57,7 @@ class UserProfile {
       'kycLevel': kycLevel,
       'biometricsEnabled': biometricsEnabled,
       'token': token,
+      'refreshToken': refreshToken,
       'userId': userId,
     };
   }
@@ -66,6 +70,7 @@ class UserProfile {
     String? kycLevel,
     bool? biometricsEnabled,
     String? token,
+    String? refreshToken,
     int? userId,
   }) {
     return UserProfile(
@@ -76,6 +81,7 @@ class UserProfile {
       kycLevel: kycLevel ?? this.kycLevel,
       biometricsEnabled: biometricsEnabled ?? this.biometricsEnabled,
       token: token ?? this.token,
+      refreshToken: refreshToken ?? this.refreshToken,
       userId: userId ?? this.userId,
     );
   }

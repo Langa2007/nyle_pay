@@ -111,6 +111,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
               ? session.accountNumber
               : null,
           token: session.token,
+          refreshToken: session.refreshToken,
           userId: session.userId,
           kycLevel: 'Email confirmed',
         );
@@ -171,6 +172,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       kycLevel: kycLevel,
       biometricsEnabled: _biometrics,
       token: _pendingSession?.token ?? '',
+      refreshToken: _pendingSession?.refreshToken ?? '',
       userId: _pendingSession?.userId,
     );
   }

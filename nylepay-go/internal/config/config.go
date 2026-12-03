@@ -34,7 +34,7 @@ type Config struct {
 
 	// Security
 	JWTSecret            string `json:"-"`
-	JWTExpiration        int64  // ms, default 86400000 (24h)
+	JWTExpiration        int64  // ms, default 900000 (15m)
 	JWTRefreshExpiration int64  // ms, default 604800000 (7d)
 	EncryptionSecretKey  string `json:"-"` // AES-256-GCM key for wallet and merchant secrets
 
@@ -252,7 +252,7 @@ func Load() *Config {
 		JPAAutoDDL:       getEnv("SPRING_JPA_HIBERNATE_DDL_AUTO", "update"),
 
 		JWTSecret:            os.Getenv("JWT_SECRET"),
-		JWTExpiration:        getEnvInt64("JWT_EXPIRATION", 86400000),
+		JWTExpiration:        getEnvInt64("JWT_EXPIRATION", 900000),
 		JWTRefreshExpiration: getEnvInt64("JWT_REFRESH_EXPIRATION", 604800000),
 		EncryptionSecretKey:  os.Getenv("SECURITY_ENCRYPTION_KEY"),
 

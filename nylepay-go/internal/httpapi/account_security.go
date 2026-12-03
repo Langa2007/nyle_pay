@@ -18,7 +18,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nyle/nylepay/internal/auth"
 	"github.com/nyle/nylepay/internal/dto"
 	"github.com/nyle/nylepay/internal/models"
 	"github.com/nyle/nylepay/internal/store"
@@ -192,19 +191,28 @@ func (s *Server) confirmBusinessAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusLocked, "Account is not available for sign-in")
 		return
 	}
-	token, err := auth.Issue(s.jwtSecret, confirmedUser.Email, confirmedUser.Role, s.tokenLifetime)
+	tokens, err := s.issueAuthTokens(r.Context(), confirmedUser)
 	if err != nil {
+		log.Printf("create authentication session for user %d: %v", confirmedUser.ID, err)
 		writeError(w, http.StatusInternalServerError, "Unable to complete sign-in")
 		return
 	}
 	writeJSON(w, http.StatusOK, dto.Ok("Email confirmed", map[string]any{
 		"userId": confirmedUser.ID, "email": confirmedUser.Email, "fullName": confirmedUser.FullName,
-		"token": token, "accountNumber": confirmedUser.AccountNumber, "emailVerified": confirmedUser.EmailVerified,
+		"token": tokens["token"], "accessToken": tokens["accessToken"],
+		"refreshToken": tokens["refreshToken"], "expiresIn": tokens["expiresIn"],
+		"accountNumber": confirmedUser.AccountNumber, "emailVerified": confirmedUser.EmailVerified,
 	}))
 }
 
 func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
-	email, validEmail := normalizeSecurityEmail(r.URL.Query().Get("email"))
+	var request struct {
+		Email string `json:"email"`
+	}
+	if !decodeBody(w, r, &request) {
+		return
+	}
+	email, validEmail := normalizeSecurityEmail(request.Email)
 	if !validEmail {
 		writeError(w, http.StatusBadRequest, "A valid email address is required")
 		return
@@ -246,8 +254,15 @@ func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
-	token := strings.TrimSpace(r.URL.Query().Get("token"))
-	password := r.URL.Query().Get("newPassword")
+	var request struct {
+		Token       string `json:"token"`
+		NewPassword string `json:"newPassword"`
+	}
+	if !decodeBody(w, r, &request) {
+		return
+	}
+	token := strings.TrimSpace(request.Token)
+	password := request.NewPassword
 	if token == "" || !validBusinessPassword(password, "") {
 		writeError(w, http.StatusBadRequest, "A valid reset token and strong new password are required")
 		return
@@ -284,7 +299,13 @@ func (s *Server) verifyMpesa(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Save an M-Pesa number before verifying it")
 		return
 	}
-	code := r.URL.Query().Get("verificationCode")
+	var request struct {
+		VerificationCode string `json:"verificationCode"`
+	}
+	if !decodeBody(w, r, &request) {
+		return
+	}
+	code := request.VerificationCode
 	if len(code) != 6 || !allDigits(code) {
 		writeError(w, http.StatusBadRequest, "A valid 6-digit verification code is required")
 		return
@@ -337,13 +358,19 @@ func (s *Server) requestOTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) verifyOTP(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		OTP string `json:"otp"`
+	}
+	if !decodeBody(w, r, &request) {
+		return
+	}
 	userID, err := strconv.ParseInt(r.URL.Query().Get("userId"), 10, 64)
 	if err != nil || userID < 1 {
 		writeError(w, http.StatusBadRequest, "A valid userId is required")
 		return
 	}
 	purpose, ok := normalizeOTPPurpose(r.URL.Query().Get("purpose"), true)
-	code := r.URL.Query().Get("otp")
+	code := request.OTP
 	if !ok || len(code) != 6 || !allDigits(code) {
 		writeError(w, http.StatusBadRequest, "A valid OTP and purpose are required")
 		return
@@ -390,12 +417,16 @@ func (s *Server) verifyOTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "Unable to complete sign-in")
 			return
 		}
-		token, err := auth.Issue(s.jwtSecret, user.Email, user.Role, s.tokenLifetime)
+		tokens, err := s.issueAuthTokens(r.Context(), user)
 		if err != nil {
+			log.Printf("create authentication session for user %d: %v", user.ID, err)
 			writeError(w, http.StatusInternalServerError, "Unable to complete sign-in")
 			return
 		}
-		response["token"] = token
+		response["token"] = tokens["token"]
+		response["accessToken"] = tokens["accessToken"]
+		response["refreshToken"] = tokens["refreshToken"]
+		response["expiresIn"] = tokens["expiresIn"]
 		response["userId"] = user.ID
 		response["email"] = user.Email
 		response["fullName"] = user.FullName
@@ -453,6 +484,26 @@ func (s *Server) setOTPEnabled(w http.ResponseWriter, r *http.Request, user mode
 		message = "2FA has been enabled for your account"
 	}
 	writeJSON(w, http.StatusOK, dto.Ok(message, map[string]any{"otpEnabled": enabled}))
+}
+
+func (s *Server) requireStepUpOTP(w http.ResponseWriter, r *http.Request, user models.User, purpose string) bool {
+	securityBackend, ok := s.accountSecurityBackend(w)
+	if !ok {
+		return false
+	}
+	now := time.Now().UTC()
+	err := securityBackend.ConsumeVerifiedAuthChallenge(
+		r.Context(), user.ID, "OTP_"+purpose, now, now.Add(-authChallengeTTL),
+	)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusForbidden, "Verify an emailed OTP for this action first")
+		return false
+	}
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Unable to verify step-up authentication")
+		return false
+	}
+	return true
 }
 
 func (s *Server) issueOTP(ctx context.Context, user models.User, purpose string) error {
@@ -557,6 +608,7 @@ func normalizeOTPPurpose(raw string, allowLogin bool) (string, bool) {
 	allowed := map[string]bool{
 		"WITHDRAWAL": true, "LOCAL_PAYMENT": true, "PROFILE_UPDATE": true,
 		"ENABLE_2FA": true, "DISABLE_2FA": true,
+		"PRODUCTION_CREDENTIALS": true, "SETTLEMENT_ACCOUNT": true,
 	}
 	if allowLogin {
 		allowed["LOGIN"] = true

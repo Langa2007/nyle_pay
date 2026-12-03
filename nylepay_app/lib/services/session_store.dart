@@ -53,10 +53,43 @@ class SessionStore {
     }
 
     final profileJson = jsonDecode(rawProfile) as Map<String, dynamic>;
+    final profile = UserProfile.fromJson(profileJson);
+    if (profile.token.isNotEmpty && profile.refreshToken.isEmpty) {
+      await clear();
+      return null;
+    }
     return SavedSession(
-      profile: UserProfile.fromJson(profileJson),
+      profile: profile,
       pinVerifier: pinVerifier,
       biometricsEnabled: biometricsEnabled ?? true,
+    );
+  }
+
+  Future<Map<String, String>> readApiTokens() async {
+    final rawProfile = await _secureStorage.read(key: _profileKey);
+    if (rawProfile == null) return const {};
+    final profile = UserProfile.fromJson(
+      jsonDecode(rawProfile) as Map<String, dynamic>,
+    );
+    return {'token': profile.token, 'refreshToken': profile.refreshToken};
+  }
+
+  Future<void> updateApiTokens({
+    required String token,
+    required String refreshToken,
+  }) async {
+    final rawProfile = await _secureStorage.read(key: _profileKey);
+    if (rawProfile == null) {
+      throw StateError(
+        'Cannot persist refreshed tokens without a saved session',
+      );
+    }
+    final profileJson = jsonDecode(rawProfile) as Map<String, dynamic>;
+    profileJson['token'] = token;
+    profileJson['refreshToken'] = refreshToken;
+    await _secureStorage.write(
+      key: _profileKey,
+      value: jsonEncode(profileJson),
     );
   }
 

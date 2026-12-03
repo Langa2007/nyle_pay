@@ -39,6 +39,14 @@ type Backend interface {
 	SetAppPIN(context.Context, int64, string) error
 	AppPINHash(context.Context, int64) (string, error)
 	RecordAppPINUnlock(context.Context, int64) error
+	AppPINLockoutUntil(context.Context, int64) (time.Time, error)
+	RecordAppPINFailure(context.Context, int64, time.Time) (time.Time, error)
+	ResetAppPINFailures(context.Context, int64) error
+	CreateAuthSession(context.Context, string, int64, string, time.Time) error
+	AuthSessionActive(context.Context, string, int64, time.Time) (bool, error)
+	RotateAuthSession(context.Context, string, string, time.Time, time.Time) (models.User, string, error)
+	RevokeAuthSessionByRefreshHash(context.Context, string, time.Time) error
+	RevokeAuthSession(context.Context, string, time.Time) error
 	RecordLoginFailure(context.Context, int64) error
 	ResetLoginFailures(context.Context, int64) error
 	Balances(context.Context, int64) (map[string]decimal.Decimal, error)
@@ -49,11 +57,12 @@ type Backend interface {
 }
 
 type Server struct {
-	backend       Backend
-	jwtSecret     []byte
-	tokenLifetime time.Duration
-	mpesa         MpesaProvider
-	email         interface {
+	backend         Backend
+	jwtSecret       []byte
+	tokenLifetime   time.Duration
+	refreshLifetime time.Duration
+	mpesa           MpesaProvider
+	email           interface {
 		SendWelcome(context.Context, string, string) error
 	}
 	securityEmail accountSecurityEmailSender
@@ -191,18 +200,25 @@ func NewWithPaymentConfig(
 	bankCollection config.BankCollectionConfig,
 ) *Server {
 	if tokenLifetime <= 0 {
-		tokenLifetime = 24 * time.Hour
+		tokenLifetime = 15 * time.Minute
 	}
 	return &Server{
 		backend:            backend,
 		jwtSecret:          []byte(jwtSecret),
 		tokenLifetime:      tokenLifetime,
+		refreshLifetime:    7 * 24 * time.Hour,
 		mpesa:              provider,
 		bankCollection:     bankCollection,
 		routingHomeCountry: "KE",
 		routingAppName:     "nylepay",
 		routingExciseRate:  "15",
 		routingVATRate:     "0",
+	}
+}
+
+func (s *Server) SetRefreshLifetime(lifetime time.Duration) {
+	if lifetime > 0 {
+		s.refreshLifetime = lifetime
 	}
 }
 
@@ -475,6 +491,16 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		}
 		if user.AccountStatus != "" && !strings.EqualFold(user.AccountStatus, "ACTIVE") {
 			writeError(w, http.StatusLocked, "Account is "+user.AccountStatus+". Please contact NylePay support.")
+			return
+		}
+		active, err := s.backend.AuthSessionActive(r.Context(), claims.Session, user.ID, time.Now().UTC())
+		if err != nil {
+			log.Printf("verify authentication session for user %d: %v", user.ID, err)
+			writeError(w, http.StatusServiceUnavailable, "Unable to verify authentication session.")
+			return
+		}
+		if !active {
+			writeError(w, http.StatusUnauthorized, "Authentication session expired. Please sign in again.")
 			return
 		}
 		if err := s.touchUserActivity(r.Context(), user.ID); err != nil {
@@ -1236,7 +1262,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(request.Password)) != nil {
-		_ = s.backend.RecordLoginFailure(r.Context(), user.ID)
+		if err := s.backend.RecordLoginFailure(r.Context(), user.ID); err != nil {
+			log.Printf("record failed login for user %d: %v", user.ID, err)
+			writeError(w, http.StatusServiceUnavailable, "Unable to process login. Please try again later.")
+			return
+		}
 		writeError(w, http.StatusUnauthorized, "Invalid credentials")
 		return
 	}
@@ -1255,55 +1285,125 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Unable to process login. Please try again later.")
 		return
 	}
-	token, err := auth.Issue(s.jwtSecret, user.Email, user.Role, s.tokenLifetime)
+	tokens, err := s.issueAuthTokens(r.Context(), user)
 	if err != nil {
+		log.Printf("create authentication session for user %d: %v", user.ID, err)
 		writeError(w, http.StatusInternalServerError, "Unable to process login. Please try again later.")
 		return
 	}
 	writeJSON(w, http.StatusOK, dto.Ok("Login successful", map[string]any{
 		"userId": user.ID, "email": user.Email, "fullName": user.FullName,
-		"token": token, "accountNumber": user.AccountNumber, "otpEnabled": user.OTPEnabled,
+		"token": tokens["token"], "accessToken": tokens["accessToken"],
+		"refreshToken": tokens["refreshToken"], "expiresIn": tokens["expiresIn"],
+		"accountNumber": user.AccountNumber, "otpEnabled": user.OTPEnabled,
 	}))
 }
 
 func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request) {
-	rawToken := r.URL.Query().Get("refreshToken")
-	if rawToken == "" {
+	var request struct {
+		RefreshToken string `json:"refreshToken"`
+	}
+	if !decodeBody(w, r, &request) {
+		return
+	}
+	if request.RefreshToken == "" {
 		writeError(w, http.StatusBadRequest, "refreshToken is required")
 		return
 	}
-	claims, err := auth.Parse(s.jwtSecret, rawToken)
+	newToken, err := auth.NewOpaqueToken()
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "Invalid refresh token")
+		writeError(w, http.StatusInternalServerError, "Unable to refresh session")
 		return
 	}
-	user, err := s.backend.UserByEmail(r.Context(), claims.Subject)
+	now := time.Now().UTC()
+	user, sessionID, err := s.backend.RotateAuthSession(
+		r.Context(), auth.HashRefreshToken(request.RefreshToken), auth.HashRefreshToken(newToken),
+		now, now.Add(s.refreshLifetime),
+	)
+	if errors.Is(err, store.ErrInactiveAccount) {
+		writeError(w, http.StatusLocked, "Account is not available for sign-in. Please contact NylePay support.")
+		return
+	}
+	if errors.Is(err, store.ErrAuthSessionNotFound) || errors.Is(err, store.ErrRefreshTokenReused) {
+		writeError(w, http.StatusUnauthorized, "Refresh session is invalid or expired. Please sign in again.")
+		return
+	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "Token refresh failed. Please login again.")
+		log.Printf("rotate authentication session: %v", err)
+		writeError(w, http.StatusServiceUnavailable, "Unable to refresh session")
 		return
 	}
-	if !strings.EqualFold(user.AccountStatus, "ACTIVE") {
-		writeError(w, http.StatusLocked, "Account is "+user.AccountStatus+". Please contact NylePay support.")
-		return
-	}
-	if err := s.touchUserActivity(r.Context(), user.ID); err != nil {
-		log.Printf("record account activity for user %d: %v", user.ID, err)
-		writeError(w, http.StatusServiceUnavailable, "Unable to verify account status.")
-		return
-	}
-	accessToken, err := auth.Issue(s.jwtSecret, user.Email, user.Role, s.tokenLifetime)
+	accessToken, err := auth.Issue(s.jwtSecret, user.Email, user.Role, s.tokenLifetime, sessionID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "Token refresh failed. Please login again.")
+		writeError(w, http.StatusInternalServerError, "Unable to refresh session")
 		return
 	}
-	writeJSON(w, http.StatusOK, dto.Ok("Token refreshed successfully", map[string]string{
-		"accessToken": accessToken,
+	writeJSON(w, http.StatusOK, dto.Ok("Token refreshed successfully", map[string]any{
+		"token": accessToken, "accessToken": accessToken, "refreshToken": newToken,
+		"expiresIn": int64(s.tokenLifetime.Seconds()),
 	}))
 }
 
-func (s *Server) logout(w http.ResponseWriter, _ *http.Request) {
-	// Like the Java endpoint, this acknowledges logout without revoking stateless JWTs.
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		RefreshToken string `json:"refreshToken"`
+	}
+	if r.Body != nil && r.ContentLength != 0 && !decodeBody(w, r, &request) {
+		return
+	}
+	now := time.Now().UTC()
+	if request.RefreshToken != "" {
+		if err := s.backend.RevokeAuthSessionByRefreshHash(r.Context(), auth.HashRefreshToken(request.RefreshToken), now); err != nil {
+			log.Printf("revoke authentication session: %v", err)
+			writeError(w, http.StatusServiceUnavailable, "Unable to log out")
+			return
+		}
+	} else {
+		header := strings.Fields(r.Header.Get("Authorization"))
+		if len(header) != 2 || !strings.EqualFold(header[0], "Bearer") {
+			writeError(w, http.StatusBadRequest, "A refresh token or access token is required")
+			return
+		}
+		claims, err := auth.Parse(s.jwtSecret, header[1])
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "Invalid access token")
+			return
+		}
+		if err := s.backend.RevokeAuthSession(r.Context(), claims.Session, now); err != nil {
+			log.Printf("revoke authentication session: %v", err)
+			writeError(w, http.StatusServiceUnavailable, "Unable to log out")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, dto.Ok[any]("Logged out successfully", nil))
+}
+
+func (s *Server) issueAuthTokens(ctx context.Context, user models.User) (map[string]any, error) {
+	sessionID, err := auth.NewOpaqueToken()
+	if err != nil {
+		return nil, err
+	}
+	refreshToken, err := auth.NewOpaqueToken()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if err := s.backend.CreateAuthSession(
+		ctx, sessionID, user.ID, auth.HashRefreshToken(refreshToken), now.Add(s.refreshLifetime),
+	); err != nil {
+		return nil, err
+	}
+	accessToken, err := auth.Issue(s.jwtSecret, user.Email, user.Role, s.tokenLifetime, sessionID)
+	if err != nil {
+		if revokeErr := s.backend.RevokeAuthSession(ctx, sessionID, time.Now().UTC()); revokeErr != nil {
+			log.Printf("revoke incomplete authentication session %s: %v", sessionID, revokeErr)
+		}
+		return nil, err
+	}
+	return map[string]any{
+		"token": accessToken, "accessToken": accessToken, "refreshToken": refreshToken,
+		"expiresIn": int64(s.tokenLifetime.Seconds()),
+	}, nil
 }
 
 func (s *Server) setupAppPIN(w http.ResponseWriter, r *http.Request) {
@@ -1348,17 +1448,40 @@ func (s *Server) verifyAppPIN(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "A valid 4 digit PIN is required")
 		return
 	}
+	lockoutUntil, err := s.backend.AppPINLockoutUntil(r.Context(), user.ID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Unable to verify App PIN")
+		return
+	}
+	if lockoutUntil.After(time.Now()) {
+		writeError(w, http.StatusLocked, "App PIN is locked due to too many failed attempts. Try again later.")
+		return
+	}
 	hash, err := s.backend.AppPINHash(r.Context(), user.ID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "Unable to verify App PIN")
+		writeError(w, http.StatusServiceUnavailable, "Unable to verify App PIN")
 		return
 	}
 	if hash == "" || bcrypt.CompareHashAndPassword([]byte(hash), []byte(request.PIN)) != nil {
+		lockoutUntil, err := s.backend.RecordAppPINFailure(r.Context(), user.ID, time.Now().UTC())
+		if err != nil {
+			log.Printf("record failed App PIN verification for user %d: %v", user.ID, err)
+			writeError(w, http.StatusServiceUnavailable, "Unable to verify App PIN")
+			return
+		}
+		if lockoutUntil.After(time.Now()) {
+			writeError(w, http.StatusLocked, "App PIN is locked due to too many failed attempts. Try again later.")
+			return
+		}
 		writeError(w, http.StatusUnauthorized, "Invalid PIN")
 		return
 	}
+	if err := s.backend.ResetAppPINFailures(r.Context(), user.ID); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Unable to verify App PIN")
+		return
+	}
 	if err := s.backend.RecordAppPINUnlock(r.Context(), user.ID); err != nil {
-		writeError(w, http.StatusBadRequest, "Unable to verify App PIN")
+		writeError(w, http.StatusServiceUnavailable, "Unable to verify App PIN")
 		return
 	}
 	writeJSON(w, http.StatusOK, dto.Ok("PIN verified", map[string]any{"verified": true}))

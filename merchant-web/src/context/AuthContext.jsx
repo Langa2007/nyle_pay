@@ -21,12 +21,12 @@ function readSession() {
   return legacy;
 }
 
-function writeSession(session) {
+function writeSession(session, lastSeenAt = now()) {
   sessionStorage.setItem(
     SESSION_KEY,
     JSON.stringify({
       ...session,
-      lastSeenAt: now(),
+      lastSeenAt,
     }),
   );
 }
@@ -43,7 +43,9 @@ function isSessionIdle(session) {
 
 function normalizeSession(data) {
   return {
-    token: data.token,
+    token: data.token || data.accessToken,
+    refreshToken: data.refreshToken || '',
+    expiresIn: Number(data.expiresIn || 900),
     userId: data.userId,
     email: data.email,
     fullName: data.fullName,
@@ -52,6 +54,25 @@ function normalizeSession(data) {
     businessId: data.businessId || null,
     businessName: data.businessName || null,
     apiKeys: data.apiKeys || null,
+  };
+}
+
+async function refreshAccessToken(session) {
+  if (!session?.refreshToken) throw new Error('Session expired. Please sign in again.');
+  const res = await fetch(`${API}/api/auth/refresh-token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refreshToken: session.refreshToken }),
+  });
+  const json = await res.json();
+  if (!res.ok || !json.success) {
+    throw new Error(json.message || 'Session expired');
+  }
+  return {
+    ...session,
+    token: json.data.accessToken || json.data.token,
+    refreshToken: json.data.refreshToken,
+    expiresIn: Number(json.data.expiresIn || 900),
   };
 }
 
@@ -86,21 +107,33 @@ export function AuthProvider({ children }) {
         return;
       }
 
-      if (!session?.token || isSessionIdle(session)) {
+      if (!session?.token || !session?.refreshToken || isSessionIdle(session)) {
         clearSession();
         if (!cancelled) setLoading(false);
         return;
       }
 
       try {
-        const res = await fetch(`${API}/api/business/me`, {
-          headers: { Authorization: `Bearer ${session.token}` },
+        let activeSession = session;
+        let res = await fetch(`${API}/api/business/me`, {
+          headers: { Authorization: `Bearer ${activeSession.token}` },
         });
+        if (res.status === 401) {
+          activeSession = await refreshAccessToken(activeSession);
+          res = await fetch(`${API}/api/business/me`, {
+            headers: { Authorization: `Bearer ${activeSession.token}` },
+          });
+        }
         const json = await res.json();
         if (!res.ok || !json.success) {
           throw new Error(json.message || 'Session expired');
         }
-        const validated = normalizeSession({ ...json.data, token: session.token });
+        const validated = normalizeSession({
+          ...json.data,
+          token: activeSession.token,
+          refreshToken: activeSession.refreshToken,
+          expiresIn: activeSession.expiresIn,
+        });
         writeSession(validated);
         if (!cancelled) setUser(validated);
       } catch {
@@ -120,6 +153,30 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     if (!user?.token) return undefined;
 
+    let refreshing = false;
+    const refreshServerSession = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        const stored = readSession();
+        if (!stored) return;
+        const session = JSON.parse(stored);
+        if (isSessionIdle(session)) {
+          clearStoredSession();
+          setUser(null);
+          return;
+        }
+        const refreshed = await refreshAccessToken(session);
+        writeSession(refreshed, session.lastSeenAt);
+        setUser(refreshed);
+      } catch (error) {
+        console.error('Merchant session refresh failed:', error);
+        clearStoredSession();
+        setUser(null);
+      } finally {
+        refreshing = false;
+      }
+    };
     const refreshActivity = () => {
       writeSession(user);
     };
@@ -140,10 +197,15 @@ export function AuthProvider({ children }) {
     const events = ['click', 'keydown', 'pointerdown', 'visibilitychange'];
     events.forEach((event) => window.addEventListener(event, refreshActivity));
     const timer = window.setInterval(enforceIdleTimeout, 60 * 1000);
+    const refreshTimer = window.setInterval(
+      refreshServerSession,
+      Math.max(30 * 1000, Math.min(5 * 60 * 1000, user.expiresIn * 500)),
+    );
 
     return () => {
       events.forEach((event) => window.removeEventListener(event, refreshActivity));
       window.clearInterval(timer);
+      window.clearInterval(refreshTimer);
     };
   }, [user]);
 
@@ -185,8 +247,10 @@ export function AuthProvider({ children }) {
   };
 
   const requestPasswordReset = async (email) => {
-    const res = await fetch(`${API}/api/auth/forgot-password?email=${encodeURIComponent(email)}`, {
+    const res = await fetch(`${API}/api/auth/forgot-password`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
     });
     const json = await res.json();
     if (!res.ok || !json.success) {
@@ -196,15 +260,48 @@ export function AuthProvider({ children }) {
   };
 
   const resetPassword = async ({ token, password }) => {
-    const params = new URLSearchParams({ token, newPassword: password });
-    const res = await fetch(`${API}/api/auth/reset-password?${params.toString()}`, {
+    const res = await fetch(`${API}/api/auth/reset-password`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, newPassword: password }),
     });
     const json = await res.json();
     if (!res.ok || !json.success) {
       throw new Error(json.message || 'Unable to reset password');
     }
     return json;
+  };
+
+  const requestStepUpOTP = async (purpose) => {
+    if (!user?.userId || !user?.token) throw new Error('Sign in before requesting a verification code.');
+    const query = new URLSearchParams({ userId: user.userId, purpose });
+    const res = await fetch(`${API}/api/auth/otp/request?${query}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${user.token}` },
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.message || 'Unable to send verification code');
+    }
+    return json.data;
+  };
+
+  const verifyStepUpOTP = async (purpose, otp) => {
+    if (!user?.userId || !user?.token) throw new Error('Sign in before verifying a code.');
+    const query = new URLSearchParams({ userId: user.userId, purpose });
+    const res = await fetch(`${API}/api/auth/otp/verify?${query}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${user.token}`,
+      },
+      body: JSON.stringify({ otp }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.message || 'Verification code is invalid or expired');
+    }
+    return json.data;
   };
 
   const confirmBusinessAccess = async ({ email, code }) => {
@@ -244,13 +341,26 @@ export function AuthProvider({ children }) {
     setUser(updated);
   };
 
-  const logout = () => {
-    clearStoredSession();
-    setUser(null);
+  const logout = async () => {
+    try {
+      if (user?.refreshToken) {
+        const res = await fetch(`${API}/api/auth/logout`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken: user.refreshToken }),
+        });
+        if (!res.ok) throw new Error(`Logout failed with status ${res.status}`);
+      }
+    } catch (error) {
+      console.error('Server-side logout failed:', error);
+    } finally {
+      clearStoredSession();
+      setUser(null);
+    }
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, signup, requestBusinessAccess, confirmBusinessAccess, requestPasswordReset, resetPassword, logout, updateBusinessInfo }}>
+    <AuthContext.Provider value={{ user, loading, login, signup, requestBusinessAccess, confirmBusinessAccess, requestPasswordReset, resetPassword, requestStepUpOTP, verifyStepUpOTP, logout, updateBusinessInfo }}>
       {children}
     </AuthContext.Provider>
   );

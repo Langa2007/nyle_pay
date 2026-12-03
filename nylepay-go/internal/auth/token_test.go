@@ -32,12 +32,40 @@ func TestParseRejectsTamperedAndExpiredTokens(t *testing.T) {
 	if _, err := Parse(key, tampered); err == nil {
 		t.Fatal("expected tampered token to be rejected")
 	}
-	expired, err := Issue(key, "42", "USER", -time.Minute)
+	expiredClaims := Claims{
+		Subject: "42", Role: "USER", Session: "test-session",
+		Issued:  time.Now().Add(-2 * time.Minute).Unix(),
+		Expires: time.Now().Add(-time.Minute).Unix(),
+	}
+	header, _ := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT"})
+	payload, _ := json.Marshal(expiredClaims)
+	unsigned := base64.RawURLEncoding.EncodeToString(header) + "." +
+		base64.RawURLEncoding.EncodeToString(payload)
+	_, signature, err := sign(key, unsigned)
 	if err != nil {
 		t.Fatal(err)
 	}
+	expired := unsigned + "." + signature
 	if _, err := Parse(key, expired); err == nil {
 		t.Fatal("expected expired token to be rejected")
+	}
+}
+
+func TestParseRejectsJWTWithoutPersistentSessionID(t *testing.T) {
+	key := []byte("test-secret-with-32-bytes-long-enough")
+	header, _ := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT"})
+	payload, _ := json.Marshal(map[string]any{
+		"sub": "42", "role": "USER", "iat": time.Now().Unix(),
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	unsigned := base64.RawURLEncoding.EncodeToString(header) + "." +
+		base64.RawURLEncoding.EncodeToString(payload)
+	_, signature, err := sign(key, unsigned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(key, unsigned+"."+signature); err == nil {
+		t.Fatal("expected a token without a persistent session ID to be rejected")
 	}
 }
 

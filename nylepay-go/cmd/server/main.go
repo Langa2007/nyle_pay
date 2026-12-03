@@ -110,6 +110,7 @@ func main() {
 			PaystackPublicKey:   cfg.Providers.Paystack.PublicKey,
 		},
 	)
+	api.SetRefreshLifetime(time.Duration(cfg.JWTRefreshExpiration) * time.Millisecond)
 	api.ConfigurePaymentWebhookSecrets(cfg.Mpesa.WebhookSecret, cfg.Providers.Flutterwave.WebhookSecret)
 	api.ConfigureCardPaymentServices(
 		card.NewPaystackClient(cfg.Providers.Paystack, nil),

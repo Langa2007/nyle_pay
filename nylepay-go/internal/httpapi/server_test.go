@@ -63,6 +63,18 @@ type fakeBackend struct {
 	withdrawalCallbackTimeout bool
 	withdrawalCallbackCode    string
 	challenges                map[string]fakeChallenge
+	authSessions              map[string]fakeAuthSession
+	refreshTokens             map[string]string
+	usedRefreshTokens         map[string]string
+	appPINFailures            int
+	appPINLockout             time.Time
+	loginFailureErr           error
+}
+
+type fakeAuthSession struct {
+	userID    int64
+	expiresAt time.Time
+	revoked   bool
 }
 
 type fakeChallenge struct {
@@ -302,6 +314,8 @@ func (f *fakeBackend) SearchUsers(_ context.Context, email, phone string) ([]mod
 
 func (f *fakeBackend) SetAppPIN(_ context.Context, _ int64, hash string) error {
 	f.pinHash = hash
+	f.appPINFailures = 0
+	f.appPINLockout = time.Time{}
 	return nil
 }
 
@@ -314,7 +328,91 @@ func (f *fakeBackend) RecordAppPINUnlock(context.Context, int64) error {
 	return nil
 }
 
-func (f *fakeBackend) RecordLoginFailure(context.Context, int64) error { return nil }
+func (f *fakeBackend) AppPINLockoutUntil(context.Context, int64) (time.Time, error) {
+	return f.appPINLockout, nil
+}
+
+func (f *fakeBackend) RecordAppPINFailure(_ context.Context, _ int64, now time.Time) (time.Time, error) {
+	f.appPINFailures++
+	if f.appPINFailures >= 5 {
+		f.appPINLockout = now.Add(30 * time.Minute)
+	}
+	return f.appPINLockout, nil
+}
+
+func (f *fakeBackend) ResetAppPINFailures(context.Context, int64) error {
+	f.appPINFailures = 0
+	f.appPINLockout = time.Time{}
+	return nil
+}
+
+func (f *fakeBackend) CreateAuthSession(
+	_ context.Context, sessionID string, userID int64, refreshHash string, expiresAt time.Time,
+) error {
+	if f.authSessions == nil {
+		f.authSessions = make(map[string]fakeAuthSession)
+		f.refreshTokens = make(map[string]string)
+		f.usedRefreshTokens = make(map[string]string)
+	}
+	f.authSessions[sessionID] = fakeAuthSession{userID: userID, expiresAt: expiresAt}
+	f.refreshTokens[refreshHash] = sessionID
+	return nil
+}
+
+func (f *fakeBackend) AuthSessionActive(_ context.Context, sessionID string, userID int64, now time.Time) (bool, error) {
+	session, exists := f.authSessions[sessionID]
+	if !exists {
+		return true, nil
+	}
+	return session.userID == userID && !session.revoked && session.expiresAt.After(now), nil
+}
+
+func (f *fakeBackend) RotateAuthSession(
+	_ context.Context, oldHash, newHash string, now, newExpiresAt time.Time,
+) (models.User, string, error) {
+	sessionID, exists := f.refreshTokens[oldHash]
+	if !exists {
+		if sessionID, used := f.usedRefreshTokens[oldHash]; used {
+			session := f.authSessions[sessionID]
+			session.revoked = true
+			f.authSessions[sessionID] = session
+			return models.User{}, "", store.ErrRefreshTokenReused
+		}
+		return models.User{}, "", store.ErrAuthSessionNotFound
+	}
+	session := f.authSessions[sessionID]
+	if session.revoked || !session.expiresAt.After(now) {
+		return models.User{}, "", store.ErrAuthSessionNotFound
+	}
+	if session.userID != f.user.ID || !strings.EqualFold(f.user.AccountStatus, "ACTIVE") {
+		return models.User{}, "", store.ErrInactiveAccount
+	}
+	delete(f.refreshTokens, oldHash)
+	f.usedRefreshTokens[oldHash] = sessionID
+	f.refreshTokens[newHash] = sessionID
+	session.expiresAt = newExpiresAt
+	f.authSessions[sessionID] = session
+	return f.user, sessionID, nil
+}
+
+func (f *fakeBackend) RevokeAuthSessionByRefreshHash(_ context.Context, refreshHash string, _ time.Time) error {
+	if sessionID, exists := f.refreshTokens[refreshHash]; exists {
+		session := f.authSessions[sessionID]
+		session.revoked = true
+		f.authSessions[sessionID] = session
+	}
+	return nil
+}
+
+func (f *fakeBackend) RevokeAuthSession(_ context.Context, sessionID string, _ time.Time) error {
+	if session, exists := f.authSessions[sessionID]; exists {
+		session.revoked = true
+		f.authSessions[sessionID] = session
+	}
+	return nil
+}
+
+func (f *fakeBackend) RecordLoginFailure(context.Context, int64) error { return f.loginFailureErr }
 func (f *fakeBackend) ResetLoginFailures(context.Context, int64) error { return nil }
 func (f *fakeBackend) RecordAdminAccess(context.Context, int64, string, string, string, string, string) error {
 	return nil
@@ -375,6 +473,16 @@ func (f *fakeBackend) ConsumeVerifiedAuthChallenge(
 	}
 	delete(f.challenges, key)
 	return nil
+}
+
+func seedVerifiedOTP(f *fakeBackend, purpose string) {
+	if f.challenges == nil {
+		f.challenges = make(map[string]fakeChallenge)
+	}
+	now := time.Now().UTC()
+	f.challenges[fmt.Sprintf("%d:OTP_%s", f.user.ID, purpose)] = fakeChallenge{
+		expiresAt: now.Add(5 * time.Minute), verifiedAt: &now,
+	}
 }
 
 func (f *fakeBackend) ConfirmBusinessAccess(
@@ -705,7 +813,16 @@ func TestInactiveAccountCannotUseExistingAccessOrRefreshToken(t *testing.T) {
 		t.Fatalf("inactive account access status %d, want %d: %s", response.Code, http.StatusLocked, response.Body)
 	}
 
-	request = httptest.NewRequest(http.MethodPost, "/api/auth/refresh-token?refreshToken="+url.QueryEscape(token), nil)
+	refresh, err := auth.NewOpaqueToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.CreateAuthSession(context.Background(), "inactive-session", 1,
+		auth.HashRefreshToken(refresh), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	refreshBody, _ := json.Marshal(map[string]string{"refreshToken": refresh})
+	request = httptest.NewRequest(http.MethodPost, "/api/auth/refresh-token", strings.NewReader(string(refreshBody)))
 	response = httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusLocked {
@@ -1306,7 +1423,8 @@ func TestPasswordResetUsesExpiringSingleUseToken(t *testing.T) {
 		defaultBankCollectionConfig(), mailer, &fakeSMSSender{}, "https://business.example.test",
 	)
 
-	request := httptest.NewRequest(http.MethodPost, "/api/auth/forgot-password?email=ada%40example.com", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/forgot-password",
+		strings.NewReader(`{"email":"ada@example.com"}`))
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusOK || mailer.passwordURL == "" {
@@ -1320,10 +1438,8 @@ func TestPasswordResetUsesExpiringSingleUseToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := resetURL.Query().Get("token")
-	resetPath := "/api/auth/reset-password?token=" + url.QueryEscape(token) +
-		"&newPassword=" + url.QueryEscape("NewSecurePass!456")
-
-	request = httptest.NewRequest(http.MethodPost, resetPath, nil)
+	resetBody := fmt.Sprintf(`{"token":%q,"newPassword":%q}`, token, "NewSecurePass!456")
+	request = httptest.NewRequest(http.MethodPost, "/api/auth/reset-password", strings.NewReader(resetBody))
 	response = httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusOK || bcrypt.CompareHashAndPassword(
@@ -1331,11 +1447,33 @@ func TestPasswordResetUsesExpiringSingleUseToken(t *testing.T) {
 	) != nil {
 		t.Fatalf("password reset failed: %d %s", response.Code, response.Body)
 	}
-	request = httptest.NewRequest(http.MethodPost, resetPath, nil)
+	request = httptest.NewRequest(http.MethodPost, "/api/auth/reset-password", strings.NewReader(resetBody))
 	response = httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("password reset token was reusable: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestLoginFailsClosedWhenFailureCounterCannotBePersisted(t *testing.T) {
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte("correct horse"), bcrypt.DefaultCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &fakeBackend{
+		user: models.User{
+			ID: 1, Email: "ada@example.com", Password: string(passwordHash),
+			Role: "USER", AccountStatus: "ACTIVE",
+		},
+		loginFailureErr: errors.New("database unavailable"),
+	}
+	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/login",
+		strings.NewReader(`{"email":"ada@example.com","password":"wrong password"}`))
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("login did not fail closed: status %d, response %s", response.Code, response.Body)
 	}
 }
 
@@ -1371,8 +1509,8 @@ func TestOtpSetupAndLoginRequireVerifiedCodes(t *testing.T) {
 	if response := send("/api/auth/otp/request?userId=1&purpose=ENABLE_2FA", "", true); response.Code != http.StatusOK {
 		t.Fatalf("OTP request failed: %d %s", response.Code, response.Body)
 	}
-	verifyURL := "/api/auth/otp/verify?userId=1&purpose=ENABLE_2FA&otp=" + mailer.otpCode
-	if response := send(verifyURL, "", true); response.Code != http.StatusOK {
+	verifyURL := "/api/auth/otp/verify?userId=1&purpose=ENABLE_2FA"
+	if response := send(verifyURL, fmt.Sprintf(`{"otp":%q}`, mailer.otpCode), true); response.Code != http.StatusOK {
 		t.Fatalf("OTP verification failed: %d %s", response.Code, response.Body)
 	}
 	if response := send("/api/auth/otp/enable?userId=1", "", true); response.Code != http.StatusOK ||
@@ -1382,8 +1520,8 @@ func TestOtpSetupAndLoginRequireVerifiedCodes(t *testing.T) {
 	if response := send("/api/auth/otp/request?userId=1&purpose=DISABLE_2FA", "", true); response.Code != http.StatusOK {
 		t.Fatalf("OTP request for 2FA disable failed: %d %s", response.Code, response.Body)
 	}
-	disableVerifyURL := "/api/auth/otp/verify?userId=1&purpose=DISABLE_2FA&otp=" + mailer.otpCode
-	if response := send(disableVerifyURL, "", true); response.Code != http.StatusOK {
+	disableVerifyURL := "/api/auth/otp/verify?userId=1&purpose=DISABLE_2FA"
+	if response := send(disableVerifyURL, fmt.Sprintf(`{"otp":%q}`, mailer.otpCode), true); response.Code != http.StatusOK {
 		t.Fatalf("OTP verification for 2FA disable failed: %d %s", response.Code, response.Body)
 	}
 	if response := send("/api/auth/otp/disable?userId=1", "", true); response.Code != http.StatusOK ||
@@ -1400,8 +1538,8 @@ func TestOtpSetupAndLoginRequireVerifiedCodes(t *testing.T) {
 	if loginResponse.Code != http.StatusAccepted || strings.Contains(loginResponse.Body.String(), `"token"`) {
 		t.Fatalf("OTP-enabled login issued access without verification: %d %s", loginResponse.Code, loginResponse.Body)
 	}
-	loginVerify := "/api/auth/otp/verify?userId=1&purpose=LOGIN&otp=" + mailer.otpCode
-	loginVerifyResponse := send(loginVerify, "", false)
+	loginVerify := "/api/auth/otp/verify?userId=1&purpose=LOGIN"
+	loginVerifyResponse := send(loginVerify, fmt.Sprintf(`{"otp":%q}`, mailer.otpCode), false)
 	if loginVerifyResponse.Code != http.StatusOK || !strings.Contains(loginVerifyResponse.Body.String(), `"token"`) {
 		t.Fatalf("verified OTP did not complete login: %d %s", loginVerifyResponse.Code, loginVerifyResponse.Body)
 	}
@@ -1430,16 +1568,17 @@ func TestMpesaVerificationRequiresSmsAndAuthenticatedOwner(t *testing.T) {
 		t.Fatalf("M-Pesa verification code was not sent: %d %s", updateResponse.Code, updateResponse.Body)
 	}
 
-	verifyURL := "/api/auth/verify-mpesa?userId=1&verificationCode=" +
-		strings.TrimPrefix(smsSender.message, "Your NylePay verification code is ")
-	unauthenticated := httptest.NewRequest(http.MethodPost, verifyURL, nil)
+	verifyURL := "/api/auth/verify-mpesa?userId=1"
+	verifyBody := fmt.Sprintf(`{"verificationCode":%q}`,
+		strings.TrimPrefix(smsSender.message, "Your NylePay verification code is "))
+	unauthenticated := httptest.NewRequest(http.MethodPost, verifyURL, strings.NewReader(verifyBody))
 	unauthenticatedResponse := httptest.NewRecorder()
 	server.Handler().ServeHTTP(unauthenticatedResponse, unauthenticated)
 	if unauthenticatedResponse.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated M-Pesa verification was accepted: %d", unauthenticatedResponse.Code)
 	}
 
-	verify := httptest.NewRequest(http.MethodPost, verifyURL, nil)
+	verify := httptest.NewRequest(http.MethodPost, verifyURL, strings.NewReader(verifyBody))
 	verify.Header.Set("Authorization", "Bearer "+token)
 	verifyResponse := httptest.NewRecorder()
 	server.Handler().ServeHTTP(verifyResponse, verify)
@@ -1538,29 +1677,76 @@ func TestAppPINIsHashedAndOnlyValidPINUnlocks(t *testing.T) {
 	}
 }
 
-func TestRefreshTokenRequiresValidSignatureExpiryAndExistingSubject(t *testing.T) {
+func TestAppPINVerificationLocksAfterFiveFailures(t *testing.T) {
+	backend := &fakeBackend{user: models.User{
+		ID: 1, Email: "ada@example.com", Role: "USER", AccountStatus: "ACTIVE",
+	}}
+	hash, err := bcrypt.GenerateFromPassword([]byte("0492"), bcrypt.DefaultCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.pinHash = string(hash)
+	token, err := auth.Issue([]byte("test-secret-with-32-bytes-long-enough"),
+		backend.user.Email, backend.user.Role, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
+	verify := func(pin string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"pin": pin})
+		request := httptest.NewRequest(http.MethodPost, "/api/app-pin/verify", strings.NewReader(string(body)))
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		return response
+	}
+	for attempt := 1; attempt <= 5; attempt++ {
+		response := verify("0000")
+		want := http.StatusUnauthorized
+		if attempt == 5 {
+			want = http.StatusLocked
+		}
+		if response.Code != want {
+			t.Fatalf("PIN attempt %d returned %d, want %d: %s", attempt, response.Code, want, response.Body)
+		}
+	}
+	if response := verify("0492"); response.Code != http.StatusLocked || backend.pinUnlocks != 0 {
+		t.Fatalf("locked PIN accepted a correct value: status %d unlocks %d", response.Code, backend.pinUnlocks)
+	}
+	backend.appPINLockout = time.Now().Add(-time.Minute)
+	if response := verify("0492"); response.Code != http.StatusOK || backend.pinUnlocks != 1 {
+		t.Fatalf("correct PIN was not accepted after lockout expiry: status %d unlocks %d", response.Code, backend.pinUnlocks)
+	}
+}
+
+func TestRefreshTokenRotatesAndRejectsUnknownTokens(t *testing.T) {
 	key := []byte("test-secret-with-32-bytes-long-enough")
 	backend := &fakeBackend{user: models.User{
 		ID: 1, Email: "ada@example.com", Role: "USER", AccountStatus: "ACTIVE",
 	}}
 	server := New(backend, string(key), time.Hour)
-	refresh, err := auth.Issue(key, backend.user.Email, backend.user.Role, 24*time.Hour)
+	refresh, err := auth.NewOpaqueToken()
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodPost, "/api/auth/refresh-token?refreshToken="+url.QueryEscape(refresh), nil)
+	if err := backend.CreateAuthSession(context.Background(), "refresh-session", 1,
+		auth.HashRefreshToken(refresh), time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	refreshBody, _ := json.Marshal(map[string]string{"refreshToken": refresh})
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/refresh-token", strings.NewReader(string(refreshBody)))
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("valid refresh token rejected: %d %s", response.Code, response.Body)
 	}
 	var envelope struct {
-		Data map[string]string `json:"data"`
+		Data map[string]any `json:"data"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
 		t.Fatal(err)
 	}
-	access, ok := envelope.Data["accessToken"]
+	access, ok := envelope.Data["accessToken"].(string)
 	if !ok {
 		t.Fatalf("refreshed access token missing: %s", response.Body)
 	}
@@ -1568,8 +1754,30 @@ func TestRefreshTokenRequiresValidSignatureExpiryAndExistingSubject(t *testing.T
 	if err != nil || claims.Subject != backend.user.Email {
 		t.Fatalf("returned access token invalid: claims=%+v err=%v", claims, err)
 	}
+	profileRequest := httptest.NewRequest(http.MethodGet, "/api/users/1/balance", nil)
+	profileRequest.Header.Set("Authorization", "Bearer "+access)
+	profileResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(profileResponse, profileRequest)
+	if profileResponse.Code != http.StatusOK {
+		t.Fatalf("new access token did not use the refreshed session: %d %s", profileResponse.Code, profileResponse.Body)
+	}
 
-	expired, err := auth.Issue(key, backend.user.Email, "USER", -time.Minute)
+	reusedBody, _ := json.Marshal(map[string]string{"refreshToken": refresh})
+	request = httptest.NewRequest(http.MethodPost, "/api/auth/refresh-token", strings.NewReader(string(reusedBody)))
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("reused refresh token returned %d, want unauthorized", response.Code)
+	}
+	profileRequest = httptest.NewRequest(http.MethodGet, "/api/users/1/balance", nil)
+	profileRequest.Header.Set("Authorization", "Bearer "+access)
+	profileResponse = httptest.NewRecorder()
+	server.Handler().ServeHTTP(profileResponse, profileRequest)
+	if profileResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("refresh reuse did not revoke the associated access session: %d %s",
+			profileResponse.Code, profileResponse.Body)
+	}
+	unknown, err := auth.NewOpaqueToken()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1577,15 +1785,11 @@ func TestRefreshTokenRequiresValidSignatureExpiryAndExistingSubject(t *testing.T
 		token string
 		want  int
 	}{
-		{token: "tampered", want: http.StatusUnauthorized},
-		{token: expired, want: http.StatusUnauthorized},
+		{token: unknown, want: http.StatusUnauthorized},
 		{token: "", want: http.StatusBadRequest},
 	} {
-		target := "/api/auth/refresh-token"
-		if test.token != "" {
-			target += "?refreshToken=" + url.QueryEscape(test.token)
-		}
-		request = httptest.NewRequest(http.MethodPost, target, nil)
+		body, _ := json.Marshal(map[string]string{"refreshToken": test.token})
+		request = httptest.NewRequest(http.MethodPost, "/api/auth/refresh-token", strings.NewReader(string(body)))
 		response = httptest.NewRecorder()
 		server.Handler().ServeHTTP(response, request)
 		if response.Code != test.want {
@@ -1594,7 +1798,7 @@ func TestRefreshTokenRequiresValidSignatureExpiryAndExistingSubject(t *testing.T
 	}
 }
 
-func TestLogoutAcknowledgesButDoesNotRevokeAccessToken(t *testing.T) {
+func TestLogoutRevokesAccessToken(t *testing.T) {
 	key := []byte("test-secret-with-32-bytes-long-enough")
 	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
 	server := New(backend, string(key), time.Hour)
@@ -1602,7 +1806,16 @@ func TestLogoutAcknowledgesButDoesNotRevokeAccessToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	claims, err := auth.Parse(key, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.CreateAuthSession(context.Background(), claims.Session, backend.user.ID,
+		"logout-refresh-hash", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	logout := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	logout.Header.Set("Authorization", "Bearer "+token)
 	logoutResponse := httptest.NewRecorder()
 	server.Handler().ServeHTTP(logoutResponse, logout)
 	if logoutResponse.Code != http.StatusOK {
@@ -1612,8 +1825,8 @@ func TestLogoutAcknowledgesButDoesNotRevokeAccessToken(t *testing.T) {
 	profile.Header.Set("Authorization", "Bearer "+token)
 	profileResponse := httptest.NewRecorder()
 	server.Handler().ServeHTTP(profileResponse, profile)
-	if profileResponse.Code != http.StatusOK {
-		t.Fatalf("stateless logout unexpectedly revoked token: %d %s", profileResponse.Code, profileResponse.Body)
+	if profileResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("logout did not revoke access token: %d %s", profileResponse.Code, profileResponse.Body)
 	}
 }
 
@@ -1992,6 +2205,7 @@ func TestBusinessMeAndSandboxKeysCreateAndReuseWorkspace(t *testing.T) {
 func TestBusinessRegistrationReturnsProductionSecretsOnlyWhenGenerated(t *testing.T) {
 	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
 	server, token := businessServerWithToken(t, backend, "business-encryption-key-at-least-32-bytes")
+	seedVerifiedOTP(backend, "PRODUCTION_CREDENTIALS")
 	body := `{"businessName":"Ada Labs","webhookUrl":"https://merchant.example.test/events"}`
 	created := businessRequest(server, token, http.MethodPost, "/api/business/register", body)
 	if created.Code != http.StatusOK {
@@ -2016,6 +2230,7 @@ func TestBusinessRegistrationReturnsProductionSecretsOnlyWhenGenerated(t *testin
 		t.Fatal("business response exposed the encrypted production secret")
 	}
 
+	seedVerifiedOTP(backend, "PRODUCTION_CREDENTIALS")
 	updated := businessRequest(server, token, http.MethodPost, "/api/business/register",
 		`{"businessName":"Ada Labs Updated"}`)
 	if updated.Code != http.StatusOK {
@@ -2038,6 +2253,7 @@ func TestBusinessRegistrationUpgradesSandboxCredentialsAndValidatesWebhookURL(t 
 		t.Fatalf("sandbox setup failed: %d %s", sandbox.Code, sandbox.Body)
 	}
 	oldPublicKey := backend.merchant.PublicKey
+	seedVerifiedOTP(backend, "PRODUCTION_CREDENTIALS")
 	registered := businessRequest(server, token, http.MethodPost, "/api/business/register",
 		`{"businessName":"Ada Labs","webhookUrl":"https://merchant.example.test/hook"}`)
 	if registered.Code != http.StatusOK {

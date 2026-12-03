@@ -302,7 +302,8 @@ func TestPaymentLinkUsesConfiguredCheckoutDomain(t *testing.T) {
 }
 
 func TestMerchantPaymentsRefundAndSettlementRoutes(t *testing.T) {
-	server, _, token := newMerchantCheckoutTestServer(t)
+	server, backend, token := newMerchantCheckoutTestServer(t)
+	seedVerifiedOTP(backend.fakeBackend, "SETTLEMENT_ACCOUNT")
 	tests := []struct {
 		method string
 		path   string

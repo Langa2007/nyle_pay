@@ -107,6 +107,8 @@ CREATE TABLE IF NOT EXISTS users (
     app_pin_hash VARCHAR(255),
     app_pin_updated_at TIMESTAMP,
     app_last_unlock_at TIMESTAMP,
+    app_pin_failed_attempts INTEGER NOT NULL DEFAULT 0,
+    app_pin_lockout_until TIMESTAMPTZ,
     account_status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
     failed_login_attempts INTEGER NOT NULL DEFAULT 0,
     lockout_until TIMESTAMP,
@@ -123,6 +125,8 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS email_lookup_hash VARCHAR(64);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mpesa_lookup_hash VARCHAR(64);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_token VARCHAR(255);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_expires_at TIMESTAMP;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS app_pin_failed_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS app_pin_lockout_until TIMESTAMPTZ;
 ALTER TABLE users ALTER COLUMN full_name TYPE TEXT;
 ALTER TABLE users ALTER COLUMN email TYPE TEXT;
 ALTER TABLE users ALTER COLUMN mpesa_number TYPE TEXT;
@@ -191,6 +195,24 @@ CREATE TABLE IF NOT EXISTS auth_challenges (
     verified_at TIMESTAMPTZ,
     PRIMARY KEY (user_id, purpose)
 );
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    session_id VARCHAR(64) PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_user_expiry
+    ON auth_sessions(user_id, expires_at DESC);
+CREATE TABLE IF NOT EXISTS auth_refresh_tokens (
+    token_hash CHAR(64) PRIMARY KEY,
+    session_id VARCHAR(64) NOT NULL REFERENCES auth_sessions(session_id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_auth_refresh_tokens_session
+    ON auth_refresh_tokens(session_id);
 CREATE TABLE IF NOT EXISTS wallets (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id),
@@ -1113,7 +1135,8 @@ func (p *Postgres) UpdateProfileName(ctx context.Context, userID int64, fullName
 func (p *Postgres) SetAppPIN(ctx context.Context, userID int64, passwordHash string) error {
 	result, err := p.db.ExecContext(ctx, `
 UPDATE users
-SET app_pin_hash = $1, app_pin_updated_at = CURRENT_TIMESTAMP, app_last_unlock_at = CURRENT_TIMESTAMP
+SET app_pin_hash = $1, app_pin_updated_at = CURRENT_TIMESTAMP, app_last_unlock_at = CURRENT_TIMESTAMP,
+    app_pin_failed_attempts = 0, app_pin_lockout_until = NULL
 WHERE id = $2`, passwordHash, userID)
 	if err != nil {
 		return err
@@ -1140,6 +1163,58 @@ func (p *Postgres) AppPINHash(ctx context.Context, userID int64) (string, error)
 func (p *Postgres) RecordAppPINUnlock(ctx context.Context, userID int64) error {
 	result, err := p.db.ExecContext(ctx,
 		`UPDATE users SET app_last_unlock_at = CURRENT_TIMESTAMP WHERE id = $1`, userID)
+	if err != nil {
+		return err
+	}
+	return requireUpdatedRow(result)
+}
+
+func (p *Postgres) AppPINLockoutUntil(ctx context.Context, userID int64) (time.Time, error) {
+	var lockoutUntil sql.NullTime
+	err := p.db.QueryRowContext(ctx,
+		`SELECT app_pin_lockout_until FROM users WHERE id = $1`, userID).Scan(&lockoutUntil)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, ErrNotFound
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !lockoutUntil.Valid {
+		return time.Time{}, nil
+	}
+	return lockoutUntil.Time, nil
+}
+
+func (p *Postgres) RecordAppPINFailure(ctx context.Context, userID int64, now time.Time) (time.Time, error) {
+	var lockoutUntil sql.NullTime
+	err := p.db.QueryRowContext(ctx, `
+UPDATE users
+SET app_pin_failed_attempts = app_pin_failed_attempts + 1,
+    app_pin_lockout_until = CASE
+        WHEN app_pin_failed_attempts + 1 >= 5
+            THEN CASE WHEN app_pin_lockout_until > $2
+                      THEN app_pin_lockout_until
+                      ELSE $2 + INTERVAL '30 minutes' END
+        ELSE app_pin_lockout_until
+    END
+WHERE id = $1
+RETURNING app_pin_lockout_until`, userID, now).Scan(&lockoutUntil)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, ErrNotFound
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !lockoutUntil.Valid {
+		return time.Time{}, nil
+	}
+	return lockoutUntil.Time, nil
+}
+
+func (p *Postgres) ResetAppPINFailures(ctx context.Context, userID int64) error {
+	result, err := p.db.ExecContext(ctx, `
+UPDATE users SET app_pin_failed_attempts = 0, app_pin_lockout_until = NULL
+WHERE id = $1`, userID)
 	if err != nil {
 		return err
 	}

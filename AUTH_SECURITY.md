@@ -1,77 +1,47 @@
-# NylePay Auth And Session Security
+# NylePay Authentication And Session Security
 
-This document explains how NylePay stores login sessions, app PINs, and merchant dashboard tokens. It does not contain provider API keys or environment secrets.
+## Backend sessions
 
-## Mobile App PIN And JWT Storage
+- Successful password login, business email confirmation, and email-OTP login create a persisted server-side session.
+- Access JWTs expire after 15 minutes by default (`JWT_EXPIRATION`, milliseconds). They carry a session ID and are rejected if that session is missing, expired, or revoked.
+- Refresh credentials are opaque random tokens. Only their SHA-256 digests are stored. Refreshing atomically consumes the previous token and issues a new token with a seven-day expiry (`JWT_REFRESH_EXPIRATION`, milliseconds).
+- Reuse of a consumed refresh token revokes its session. Logout revokes the session immediately. Password reset revokes every session belonging to the account.
+- The new session requirement intentionally invalidates previously issued stateless JWTs; users must sign in again after deployment.
+- The API process expects TLS to be provided by its ingress or reverse proxy. Never send bearer or refresh tokens over unencrypted connections.
 
-The NylePay mobile app uses a 4 digit app PIN for local unlock and transaction confirmation. The PIN is not a JWT. JWTs are still used as backend API bearer tokens after email-code authentication.
+Refresh requests send `refreshToken` in a JSON body to `POST /api/auth/refresh-token`. Logout accepts the refresh token in a JSON body or an access bearer token. Password-reset email and reset requests use JSON bodies; OTP verification sends the OTP in a JSON body so it is not exposed in URL logs.
 
-Current model:
+## App PIN
 
-- `/api/auth/business-access/confirm` returns a signed JWT session token.
-- The app stores the user profile JSON, including the JWT token, in OS-backed secure storage through `flutter_secure_storage`.
-- The app does not persist the raw 4 digit PIN. It stores a salted, iterated local PIN verifier in secure storage under `nylepay.pinVerifier`.
-- `SharedPreferences` only keeps non-secret session metadata such as `nylepay.lastSeen`.
-- If the app is not opened for 14 days, the local secure session is cleared and the user must authenticate again.
-- Existing installs that previously had `nylepay.profile`, `nylepay.pin`, or `nylepay.biometrics` in `SharedPreferences` are migrated to secure storage and the old plain values are removed.
+- `/api/app-pin/setup` accepts a four-digit PIN only with an authenticated session and stores a bcrypt hash, never the raw PIN.
+- `/api/app-pin/verify` checks the stored hash. Five consecutive failures lock PIN verification for 30 minutes. Successful verification resets the failure counter and records the last unlock time.
+- PIN failure state and lockout are persisted per user in PostgreSQL.
+- The mobile app separately stores its local PIN verifier and profile/session data in OS-backed secure storage through `flutter_secure_storage`; it does not persist the raw PIN.
 
-Platform protection:
+## Step-up verification
 
-- Android: Android Keystore / encrypted app storage through the secure-storage plugin.
-- iOS/macOS: Keychain.
-- Windows: platform-protected credential storage.
-- Web builds are weaker than native mobile because browser storage is only as safe as the browser profile and origin security.
+An authenticated user must request and verify a fresh emailed OTP before:
 
-Backend PIN model:
+- registering or changing production merchant credentials (`PRODUCTION_CREDENTIALS`);
+- changing a merchant settlement account (`SETTLEMENT_ACCOUNT`).
 
-- `/api/app-pin/setup` receives the PIN over HTTPS with a valid bearer JWT.
-- The backend stores only `PasswordEncoder` output in `User.appPinHash`.
-- `/api/app-pin/verify` compares the submitted PIN against the hash and updates `appLastUnlockAt`.
+Challenges expire after five minutes, are limited to five verification attempts, and issuance is rate-limited to one per purpose per minute. Merchant-web exposes OTP request/verification helpers for these actions. Consumers of the API must complete the same OTP flow before calling either protected operation.
 
-## Merchant Web Login
+## Login and recovery
 
-Merchant web login uses password plus email-code verification:
+- Password login is locked after five failed attempts for 30 minutes. Failure-counter persistence errors fail the login request rather than being ignored.
+- Password reset tokens and OTP values are sent in request bodies, not query strings. Password reset tokens are single-use and expire after twenty minutes.
+- Login with account OTP enabled requires successful emailed OTP verification before a session is issued.
 
-- The user enters email and password.
-- `POST /api/auth/business-access/request` validates the password and sends a 6 digit code.
-- `POST /api/auth/business-access/confirm` verifies the code and returns a JWT.
-- Merchant dashboard API calls send the JWT as `Authorization: Bearer <token>`.
-- On startup, merchant-web validates the current token with `GET /api/business/me`.
+## Client storage and lifecycle
 
-Current browser storage model:
+- Merchant-web keeps session data in `sessionStorage`, refreshes access credentials while the tab remains active, and enforces a 30-minute idle timeout. Refresh credentials are JavaScript-readable; an `HttpOnly`, `Secure`, `SameSite` cookie design plus CSRF protection and a strict CSP remain recommended.
+- The mobile app persists its access and refresh credentials with the profile in platform-protected secure storage. Authenticated API requests refresh an access token shortly before expiry and persist the rotated pair.
+- Legacy mobile sessions without a refresh credential are cleared and require sign-in after the strict session cutover.
+- The mobile app also clears local session data after 14 days without use.
 
-- The JWT is stored in `sessionStorage`, not `localStorage`.
-- The session is browser-tab scoped and does not survive a full browser restart.
-- The session has a 30 minute idle timeout enforced client-side.
-- Old `localStorage` sessions are migrated once into the session flow and then removed.
-- Logout clears both session and legacy local storage keys.
+## JWT secret handling and limits
 
-Why this is stronger than the old version:
+JWTs are signed using `JWT_SECRET`. Use a long random secret stored only in environment or secret-manager storage, and rotate it after suspected exposure. A bearer token remains a credential until it expires or its server-side session is revoked.
 
-- The previous merchant-web stored `npy_business_session` in `localStorage`, which persists across browser restarts.
-- `localStorage` tokens are exposed to any successful XSS and stay available until manually cleared or token expiry.
-- `sessionStorage` reduces persistence and accidental reuse, although it is still JavaScript-readable.
-
-Production hardening still recommended:
-
-- Move web sessions to backend-set `HttpOnly`, `Secure`, `SameSite=Lax` or `SameSite=Strict` cookies.
-- Add CSRF protection if cookie-based auth is introduced.
-- Add a strict Content Security Policy to reduce XSS risk.
-- Keep JWT access tokens short-lived and rotate refresh tokens server-side.
-- Rate-limit password attempts and email-code verification.
-- Re-authenticate for high-risk merchant actions such as production key reveal, settlement-account changes, or going live.
-
-## JWT Secret Handling
-
-JWTs are signed by the backend using `JWT_SECRET`.
-
-Production rules:
-
-- Use a long random secret, not a human password.
-- Keep it only in environment/secret-manager storage.
-- Rotate it after suspected exposure.
-- Treat JWTs as bearer credentials: anyone holding a valid token can call protected APIs until expiry or revocation.
-
-## Important Limits
-
-A 4 digit PIN has only 10,000 combinations. The local verifier is stronger than storing the raw PIN, but the PIN must still be backed by device lock, secure storage, server-side checks, rate limits, and transaction controls.
+A four-digit PIN has only 10,000 combinations. Server-side throttling reduces online guessing but does not replace device security, account authentication, transaction-specific authorization, or fraud controls. Production deployment must terminate TLS and protect environment secrets.

@@ -167,6 +167,9 @@ func (s *Server) registerBusiness(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "A 32-byte encryption key is required for business credentials")
 		return
 	}
+	if !s.requireStepUpOTP(w, r, user, "PRODUCTION_CREDENTIALS") {
+		return
+	}
 	publicKey, err := randomCredential("npy_pub_")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Unable to create production credentials")

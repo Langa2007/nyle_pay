@@ -259,6 +259,11 @@ WHERE id = $2`, passwordHash, userID); err != nil {
 		userID); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE auth_sessions SET revoked_at = COALESCE(revoked_at, $2)
+WHERE user_id = $1 AND revoked_at IS NULL`, userID, now); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

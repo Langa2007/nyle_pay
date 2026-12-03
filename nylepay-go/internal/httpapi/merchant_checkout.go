@@ -372,6 +372,9 @@ func (s *Server) updateMerchantSettlementAccount(w http.ResponseWriter, r *http.
 			writeError(w, http.StatusBadRequest, "Invalid M-Pesa number. Use format: 2547XXXXXXXX")
 			return
 		}
+		if !s.requireStepUpOTP(w, r, user, "SETTLEMENT_ACCOUNT") {
+			return
+		}
 		if err := backend.UpdateMerchantSettlementAccount(r.Context(), user.ID, accountType, phone, "", "", "KES"); err != nil {
 			writeMerchantStoreError(w, err, "Unable to update settlement account")
 			return
@@ -388,6 +391,9 @@ func (s *Server) updateMerchantSettlementAccount(w http.ResponseWriter, r *http.
 		}
 		if !checkoutCurrencyPattern.MatchString(currency) {
 			writeError(w, http.StatusBadRequest, "currency must be a three-letter code")
+			return
+		}
+		if !s.requireStepUpOTP(w, r, user, "SETTLEMENT_ACCOUNT") {
 			return
 		}
 		if err := backend.UpdateMerchantSettlementAccount(

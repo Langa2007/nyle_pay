@@ -1,6 +1,9 @@
 part of '../main.dart';
 
 class NyleApiClient {
+  final SessionStore _sessionStore = SessionStore();
+  static Future<String>? _pendingRefresh;
+
   static final String baseUrl = (() {
     const definedHost = String.fromEnvironment('API_HOST', defaultValue: '');
     if (definedHost.isNotEmpty) return definedHost;
@@ -43,10 +46,7 @@ class NyleApiClient {
     if (token.isEmpty) return;
     final response = await http.post(
       Uri.parse('$baseUrl/api/app-pin/setup'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
+      headers: await _headers(token),
       body: jsonEncode({'pin': pin}),
     );
     if (response.statusCode == 404 || response.statusCode == 403) {
@@ -63,10 +63,7 @@ class NyleApiClient {
   }) async {
     final response = await http.post(
       Uri.parse('$baseUrl/api/payments/deposit/mpesa'),
-      headers: {
-        'Content-Type': 'application/json',
-        if (token.isNotEmpty) 'Authorization': 'Bearer $token',
-      },
+      headers: await _headers(token),
       body: jsonEncode({
         'userId': userId,
         'amount': amount,
@@ -112,7 +109,7 @@ class NyleApiClient {
   }) async {
     final response = await http.post(
       Uri.parse('$baseUrl/api/payments/deposit/bank'),
-      headers: _headers(token),
+      headers: await _headers(token),
       body: jsonEncode({
         'userId': userId,
         'amount': amount,
@@ -141,7 +138,7 @@ class NyleApiClient {
   }) async {
     final response = await http.post(
       Uri.parse('$baseUrl/api/routes/execute'),
-      headers: _headers(token),
+      headers: await _headers(token),
       body: jsonEncode({
         'sourceRail': sourceRail,
         'destinationRail': destinationRail,
@@ -169,7 +166,7 @@ class NyleApiClient {
   }) async {
     final response = await http.post(
       Uri.parse('$baseUrl/api/routes/quote'),
-      headers: _headers(token),
+      headers: await _headers(token),
       body: jsonEncode({
         'sourceRail': sourceRail,
         'destinationRail': destinationRail,
@@ -192,7 +189,7 @@ class NyleApiClient {
   }) async {
     final response = await http.post(
       Uri.parse('$baseUrl/api/payments/local/$endpoint'),
-      headers: _headers(token),
+      headers: await _headers(token),
       body: jsonEncode({'userId': userId, ...body}),
     );
     final json = _check(response);
@@ -212,7 +209,7 @@ class NyleApiClient {
   }) async {
     final response = await http.post(
       Uri.parse('$baseUrl/api/payments/visa/send'),
-      headers: _headers(token),
+      headers: await _headers(token),
       body: jsonEncode({
         'userId': userId,
         'method': method,
@@ -234,17 +231,79 @@ class NyleApiClient {
   }) async {
     final response = await http.get(
       Uri.parse('$baseUrl/api/payments/transaction/$transactionId'),
-      headers: _headers(token),
+      headers: await _headers(token),
     );
     final json = _check(response);
     return json['data'] as Map<String, dynamic>? ?? {};
   }
 
-  Map<String, String> _headers(String token) {
+  Future<Map<String, String>> _headers(String token) async {
+    final accessToken = token.isEmpty ? '' : await _freshAccessToken(token);
     return {
       'Content-Type': 'application/json',
-      if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+      if (accessToken.isNotEmpty) 'Authorization': 'Bearer $accessToken',
     };
+  }
+
+  Future<String> _freshAccessToken(String fallbackToken) async {
+    final stored = await _sessionStore.readApiTokens();
+    final accessToken = stored['token']?.isNotEmpty == true
+        ? stored['token']!
+        : fallbackToken;
+    final refreshToken = stored['refreshToken'] ?? '';
+    if (!_expiresWithin(accessToken, const Duration(minutes: 1)) ||
+        refreshToken.isEmpty) {
+      return accessToken;
+    }
+
+    final pending = _pendingRefresh;
+    if (pending != null) return pending;
+    final refresh = _refreshAccessToken(refreshToken);
+    _pendingRefresh = refresh;
+    try {
+      return await refresh;
+    } finally {
+      _pendingRefresh = null;
+    }
+  }
+
+  Future<String> _refreshAccessToken(String refreshToken) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/api/auth/refresh-token'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'refreshToken': refreshToken}),
+    );
+    final json = _check(response);
+    final data = json['data'] as Map<String, dynamic>? ?? {};
+    final token = (data['accessToken'] ?? data['token'] ?? '').toString();
+    final nextRefreshToken = (data['refreshToken'] ?? '').toString();
+    if (token.isEmpty || nextRefreshToken.isEmpty) {
+      throw const NyleApiException('Session refresh returned incomplete tokens.');
+    }
+    await _sessionStore.updateApiTokens(
+      token: token,
+      refreshToken: nextRefreshToken,
+    );
+    return token;
+  }
+
+  bool _expiresWithin(String token, Duration threshold) {
+    final parts = token.split('.');
+    if (parts.length != 3) return false;
+    try {
+      final payload = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      ) as Map<String, dynamic>;
+      final expiresAt = int.tryParse(payload['exp']?.toString() ?? '');
+      if (expiresAt == null) return false;
+      final thresholdSeconds = threshold.inSeconds;
+      return expiresAt <=
+          DateTime.now().millisecondsSinceEpoch ~/ 1000 + thresholdSeconds;
+    } on FormatException {
+      return false;
+    } on TypeError {
+      return false;
+    }
   }
 
   Map<String, dynamic> _check(http.Response response) {
@@ -275,6 +334,7 @@ class NyleApiClient {
 class ApiSession {
   const ApiSession({
     required this.token,
+    required this.refreshToken,
     required this.userId,
     required this.email,
     required this.fullName,
@@ -285,6 +345,7 @@ class ApiSession {
   factory ApiSession.fromJson(Map<String, dynamic> json) {
     return ApiSession(
       token: (json['token'] ?? '').toString(),
+      refreshToken: (json['refreshToken'] ?? '').toString(),
       userId: json['userId'] is int ? json['userId'] as int : null,
       email: (json['email'] ?? '').toString(),
       fullName: (json['fullName'] ?? '').toString(),
@@ -294,6 +355,7 @@ class ApiSession {
   }
 
   final String token;
+  final String refreshToken;
   final int? userId;
   final String email;
   final String fullName;

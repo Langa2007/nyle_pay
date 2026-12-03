@@ -2,9 +2,11 @@ package auth
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"hash"
@@ -15,16 +17,50 @@ import (
 type Claims struct {
 	Subject string `json:"sub"`
 	Role    string `json:"role"`
+	Session string `json:"sid"`
 	Issued  int64  `json:"iat"`
 	Expires int64  `json:"exp"`
 }
 
-func Issue(secret []byte, subject, role string, lifetime time.Duration) (string, error) {
+func NewOpaqueToken() (string, error) {
+	value := make([]byte, 32)
+	if _, err := rand.Read(value); err != nil {
+		return "", errors.New("secure token could not be generated")
+	}
+	return hex.EncodeToString(value), nil
+}
+
+func HashRefreshToken(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(digest[:])
+}
+
+func Issue(secret []byte, subject, role string, lifetime time.Duration, sessionIDs ...string) (string, error) {
 	if len(secret) == 0 {
 		return "", errors.New("JWT secret is required")
 	}
+	if subject == "" || lifetime <= 0 {
+		return "", errors.New("JWT subject and positive lifetime are required")
+	}
+	if len(sessionIDs) > 1 {
+		return "", errors.New("only one session identifier may be supplied")
+	}
+	sessionID := ""
+	if len(sessionIDs) == 1 {
+		sessionID = sessionIDs[0]
+	}
+	if sessionID == "" {
+		var err error
+		sessionID, err = NewOpaqueToken()
+		if err != nil {
+			return "", err
+		}
+	}
 	now := time.Now()
-	claims := Claims{Subject: subject, Role: role, Issued: now.Unix(), Expires: now.Add(lifetime).Unix()}
+	claims := Claims{
+		Subject: subject, Role: role, Session: sessionID,
+		Issued: now.Unix(), Expires: now.Add(lifetime).Unix(),
+	}
 	algorithm, _, err := sign(secret, "")
 	if err != nil {
 		return "", err
@@ -67,7 +103,8 @@ func Parse(secret []byte, token string) (Claims, error) {
 		return Claims{}, errors.New("invalid token")
 	}
 	var claims Claims
-	if json.Unmarshal(payload, &claims) != nil || claims.Subject == "" || claims.Expires <= time.Now().Unix() {
+	if json.Unmarshal(payload, &claims) != nil ||
+		claims.Subject == "" || claims.Session == "" || claims.Expires <= time.Now().Unix() {
 		return Claims{}, errors.New("invalid or expired token")
 	}
 	return claims, nil
