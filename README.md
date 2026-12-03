@@ -13,6 +13,26 @@ NylePay turns that fragmented reality into one routing layer.
 - [Auth and session security](AUTH_SECURITY.md)
 - .
 
+## Run the full local stack
+
+Docker Compose starts the Go API, PostgreSQL, the admin/consumer/merchant web frontends, and the Flutter app's web build. The Flutter assets are built locally with the Flutter SDK already included in this repository; Nginx serves the assets in Docker.
+
+1. Make sure `nylepay-go/.env` is configured. If needed, copy `nylepay-go/.env.example` there and set the database credentials, `JWT_SECRET` (at least 32 bytes), and `SECURITY_ENCRYPTION_KEY`. Compose starts a local PostgreSQL container and uses `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`, falling back to the Spring datasource user/password variables.
+2. From the repository root, run:
+
+   ```sh
+   make up
+   ```
+
+3. Open the services:
+   - API: http://localhost:8080
+   - Admin: http://localhost:4173
+   - Consumer: http://localhost:4174
+   - Merchant: http://localhost:4175
+   - Flutter app (web): http://localhost:4176
+
+Useful commands are `make logs`, `make ps`, and `make down`. Stopping the stack keeps the PostgreSQL data volume. The `app` container serves the Flutter web build; running native Android/iOS builds still requires a device or emulator. The first run downloads container images and frontend dependencies; later starts reuse Docker's build cache.
+
 ## The Gap
 
 Kenya already has strong financial rails, but they are scattered:
