@@ -1,42 +1,23 @@
 name: nylepay
 
 services:
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-nylepay}
-      POSTGRES_USER: ${POSTGRES_USER:-${SPRING_DATASOURCE_USERNAME:-nylepay}}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-${SPRING_DATASOURCE_PASSWORD:-nylepay_local}}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
-      interval: 5s
-      timeout: 5s
-      retries: 12
-    restart: unless-stopped
-
   api:
     build:
       context: .
       dockerfile: dockerfile
     env_file:
       - ./nylepay-go/.env
+    network_mode: host
     environment:
-      PORT: "8080"
-      SERVER_ADDRESS: 0.0.0.0
-      SPRING_DATASOURCE_URL: postgres://postgres:5432/${POSTGRES_DB:-nylepay}?sslmode=disable
+      PORT: "8081"
+      SERVER_ADDRESS: 127.0.0.1
+      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-postgres://127.0.0.1:5432/${POSTGRES_DB:-nylepay}?sslmode=disable}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-${SPRING_DATASOURCE_USERNAME:-nylepay}}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-${SPRING_DATASOURCE_PASSWORD:-nylepay_local}}
-      NYLEPAY_CHECKOUT_DOMAIN: http://localhost:8080
+      NYLEPAY_CHECKOUT_DOMAIN: http://localhost:8081
       NYLEPAY_BUSINESS_WEB_URL: http://localhost:${MERCHANT_WEB_PORT:-4175}
-    depends_on:
-      postgres:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:8080:8080"
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -48,7 +29,7 @@ services:
       dockerfile: docker/web.Dockerfile
       args:
         APP_DIR: admin-web
-        VITE_API_BASE_URL: http://localhost:8080
+        VITE_API_BASE_URL: http://localhost:8081
     ports:
       - "127.0.0.1:${ADMIN_WEB_PORT:-4173}:80"
     depends_on:
@@ -73,7 +54,7 @@ services:
       dockerfile: docker/web.Dockerfile
       args:
         APP_DIR: merchant-web
-        VITE_API_BASE_URL: http://localhost:8080
+        VITE_API_BASE_URL: http://localhost:8081
     ports:
       - "127.0.0.1:${MERCHANT_WEB_PORT:-4175}:80"
     depends_on:
@@ -92,6 +73,3 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
-
-volumes:
-  postgres_data:

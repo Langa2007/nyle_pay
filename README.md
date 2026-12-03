@@ -15,23 +15,23 @@ NylePay turns that fragmented reality into one routing layer.
 
 ## Run the full local stack
 
-Docker Compose starts the Go API, PostgreSQL, the admin/consumer/merchant web frontends, and the Flutter app's web build. The Flutter assets are built locally with the Flutter SDK already included in this repository; Nginx serves the assets in Docker.
+Docker Compose starts the Go API, the admin/consumer/merchant web frontends, and the Flutter app's web build, connecting the API to the PostgreSQL server already running on the Linux host. The API uses host networking so PostgreSQL can accept its loopback connection without adding Docker bridge addresses to `pg_hba.conf`; the API listens only on `127.0.0.1:8081`. The Flutter assets are built locally with the Flutter SDK already included in this repository; Nginx serves the assets in Docker.
 
-1. Make sure `nylepay-go/.env` is configured. If needed, copy `nylepay-go/.env.example` there and set the database credentials, `JWT_SECRET` (at least 32 bytes), and `SECURITY_ENCRYPTION_KEY`. Compose starts a local PostgreSQL container and uses `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`, falling back to the Spring datasource user/password variables.
-2. From the repository root, run:
+1. Make sure `nylepay-go/.env` is configured. If needed, copy `nylepay-go/.env.example` there and set the database name, database credentials, `JWT_SECRET` (at least 32 bytes), and `SECURITY_ENCRYPTION_KEY`. Keep `POSTGRES_DB` as a database name (for example, `nylepay`) and set `SPRING_DATASOURCE_URL` to a loopback URL without embedded credentials. Compose uses `POSTGRES_USER` and `POSTGRES_PASSWORD`, falling back to the Spring datasource user/password variables.
+2. From the repository root, run `make dev` to start everything in the foreground (press Ctrl+C to stop), or `make up` to start it in the background:
 
    ```sh
-   make up
+   make dev
    ```
 
 3. Open the services:
-   - API: http://localhost:8080
+   - API: http://localhost:8081
    - Admin: http://localhost:4173
    - Consumer: http://localhost:4174
    - Merchant: http://localhost:4175
    - Flutter app (web): http://localhost:4176
 
-Useful commands are `make logs`, `make ps`, and `make down`. Stopping the stack keeps the PostgreSQL data volume. The `app` container serves the Flutter web build; running native Android/iOS builds still requires a device or emulator. The first run downloads container images and frontend dependencies; later starts reuse Docker's build cache.
+Useful commands are `make logs`, `make ps`, and `make down`. Stopping the Compose stack leaves the host database untouched. Ensure PostgreSQL accepts TCP connections on `127.0.0.1:5432` for the configured user and database. This API networking setup targets Linux hosts; Docker Desktop users need a bridge-network setup and a matching PostgreSQL host-access rule. The API uses port 8081 to avoid conflicts with services already using 8080. The `app` container serves the Flutter web build; running native Android/iOS builds still requires a device or emulator. The first run downloads container images and frontend dependencies; later starts reuse Docker's build cache.
 
 ## The Gap
 
