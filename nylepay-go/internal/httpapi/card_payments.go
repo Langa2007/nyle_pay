@@ -21,7 +21,7 @@ import (
 
 type cardPaymentStore interface {
 	CreatePendingCardDeposit(context.Context, store.CardPaymentIntent) (models.Transaction, error)
-	ProcessPaystackPaymentSuccess(context.Context, string, decimal.Decimal) (bool, error)
+	ProcessPaystackPaymentSuccess(context.Context, string, decimal.Decimal, string) (bool, error)
 	ProcessStripePaymentSuccess(context.Context, string, int64, string) (bool, error)
 }
 
@@ -213,7 +213,7 @@ func (s *Server) paystackCardWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := backend.ProcessPaystackPaymentSuccess(
-			r.Context(), payload.Data.Reference, amount,
+			r.Context(), payload.Data.Reference, amount, payload.Data.Currency,
 		); err != nil {
 			writeText(w, http.StatusInternalServerError, "Error processing webhook")
 			return

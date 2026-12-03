@@ -802,6 +802,7 @@ func (p *Postgres) settleCheckoutMpesaCallback(
 	ctx context.Context,
 	tx *sql.Tx,
 	externalID, resultCode string,
+	callbackAmount *decimal.Decimal,
 ) (bool, error) {
 	session, err := p.scanCheckoutSession(tx.QueryRowContext(ctx, `
 SELECT `+checkoutSessionColumns+`
@@ -812,11 +813,40 @@ FROM checkout_sessions WHERE provider_intent_id = $1 FOR UPDATE`, externalID))
 	if err != nil {
 		return false, err
 	}
-	if session.Status == "COMPLETED" || session.Status == "FAILED" {
+	if session.Status == "COMPLETED" || session.Status == "FAILED" ||
+		session.Status == "PENDING_REVIEW" {
 		return false, nil
 	}
 	status := "FAILED"
 	if resultCode == "0" {
+		expectedProviderAmount := session.Amount.Ceil()
+		if !session.Amount.Equal(expectedProviderAmount) ||
+			callbackAmount == nil || callbackAmount.Sign() <= 0 ||
+			!callbackAmount.Equal(expectedProviderAmount) {
+			metadata := readTransactionMetadata(session.Metadata)
+			metadata["reviewRequired"] = true
+			metadata["reviewReason"] = "M-Pesa callback amount does not match the checkout amount"
+			metadata["requestedAmount"] = session.Amount.String()
+			metadata["expectedProviderAmount"] = expectedProviderAmount.String()
+			if callbackAmount == nil {
+				metadata["callbackAmountMissing"] = true
+			} else {
+				metadata["callbackAmount"] = callbackAmount.String()
+			}
+			encodedMetadata, err := json.Marshal(metadata)
+			if err != nil {
+				return false, err
+			}
+			if _, err := tx.ExecContext(ctx, `
+UPDATE checkout_sessions SET status = 'PENDING_REVIEW', metadata = $1 WHERE id = $2`,
+				string(encodedMetadata), session.ID); err != nil {
+				return false, err
+			}
+			if err := tx.Commit(); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 		status = "COMPLETED"
 		merchant, err := p.scanMerchant(tx.QueryRowContext(ctx,
 			`SELECT `+merchantColumns+` FROM merchants WHERE id = $1 FOR UPDATE`, session.MerchantID))

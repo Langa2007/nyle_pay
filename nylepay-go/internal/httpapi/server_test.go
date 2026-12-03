@@ -911,8 +911,19 @@ func TestMpesaDepositRequiresOwnerAndPersistsAcceptedCheckout(t *testing.T) {
 		t.Fatalf("provider called before ownership was verified: %d calls", provider.stkCalls)
 	}
 
-	request := httptest.NewRequest(http.MethodPost, "/api/payments/deposit/mpesa", strings.NewReader(
+	fractionalRequest := httptest.NewRequest(http.MethodPost, "/api/payments/deposit/mpesa", strings.NewReader(
 		`{"userId":1,"amount":10.99,"currency":"KES","mpesaNumber":"0712345678","method":"MPESA"}`,
+	))
+	fractionalRequest.Header.Set("Authorization", "Bearer "+token)
+	fractionalResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(fractionalResponse, fractionalRequest)
+	if fractionalResponse.Code != http.StatusBadRequest || provider.stkCalls != 0 {
+		t.Fatalf("fractional deposit status=%d provider calls=%d: %s",
+			fractionalResponse.Code, provider.stkCalls, fractionalResponse.Body)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/deposit/mpesa", strings.NewReader(
+		`{"userId":1,"amount":10,"currency":"KES","mpesaNumber":"0712345678","method":"MPESA"}`,
 	))
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
@@ -921,12 +932,12 @@ func TestMpesaDepositRequiresOwnerAndPersistsAcceptedCheckout(t *testing.T) {
 		t.Fatalf("deposit status %d: %s", response.Code, response.Body)
 	}
 	if provider.stkCalls != 1 || provider.stkPhone != "254712345678" ||
-		!provider.stkAmount.Equal(decimal.RequireFromString("10.99")) ||
+		!provider.stkAmount.Equal(decimal.NewFromInt(10)) ||
 		!strings.HasPrefix(provider.stkReference, "DEPOSIT_") {
 		t.Fatalf("unexpected provider invocation: %#v", provider)
 	}
 	if backend.transaction.ExternalID != "ws_CO_123" || backend.transaction.Currency != "KSH" ||
-		!backend.transaction.Amount.Equal(decimal.RequireFromString("10.99")) ||
+		!backend.transaction.Amount.Equal(decimal.NewFromInt(10)) ||
 		backend.transaction.Status != "PENDING" {
 		t.Fatalf("unexpected pending transaction: %#v", backend.transaction)
 	}
@@ -986,7 +997,7 @@ func TestMpesaCallbackDoesNotSettleWhenProviderStatusDoesNotMatch(t *testing.T) 
 	}
 }
 
-func TestMpesaCallbackRejectsAmountDifferentFromRequestedSTKCharge(t *testing.T) {
+func TestMpesaCallbackForwardsAmountMismatchForReview(t *testing.T) {
 	backend := &fakeBackend{transaction: models.Transaction{
 		ID: 22, UserID: 1, Type: "DEPOSIT", Provider: "MPESA",
 		Amount: decimal.RequireFromString("10.99"), Currency: "KSH",
@@ -1001,8 +1012,10 @@ func TestMpesaCallbackRejectsAmountDifferentFromRequestedSTKCharge(t *testing.T)
 	))
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, request)
-	if response.Code != http.StatusServiceUnavailable || backend.settled != 0 {
-		t.Fatalf("callback with altered amount was not rejected: status=%d settled=%d", response.Code, backend.settled)
+	if response.Code != http.StatusOK || backend.settled != 1 ||
+		backend.callbackAmount == nil || !backend.callbackAmount.Equal(decimal.NewFromInt(1000)) {
+		t.Fatalf("callback amount mismatch was not routed for review: status=%d settled=%d amount=%v",
+			response.Code, backend.settled, backend.callbackAmount)
 	}
 }
 

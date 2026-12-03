@@ -978,7 +978,10 @@ func (p *Postgres) AdminUpdateTransactionStatus(ctx context.Context, transaction
 	if isDeposit && strings.EqualFold(transaction.Status, "COMPLETED") {
 		metadata["adminDepositCredited"] = true
 	}
-	if isDeposit && strings.EqualFold(transaction.Status, "PENDING") && status == "COMPLETED" {
+	if isDeposit &&
+		(strings.EqualFold(transaction.Status, "PENDING") ||
+			strings.EqualFold(transaction.Status, "PENDING_REVIEW")) &&
+		status == "COMPLETED" {
 		alreadyCredited, _ := metadata["adminDepositCredited"].(bool)
 		if !alreadyCredited {
 			var walletID int64

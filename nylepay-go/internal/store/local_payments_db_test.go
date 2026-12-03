@@ -93,6 +93,11 @@ func (c *localPaymentConn) ExecContext(_ context.Context, query string, args []d
 	c.script.mu.Lock()
 	defer c.script.mu.Unlock()
 	switch {
+	case strings.Contains(query, "UPDATE transactions SET status = 'PENDING_REVIEW'"):
+		c.script.status = "PENDING_REVIEW"
+		c.script.metadata = driverValueString(args[1].Value)
+		c.script.transactionUpdates++
+		return driver.RowsAffected(1), nil
 	case strings.Contains(query, "INSERT INTO wallet_balances"):
 		c.script.balance = driverValueString(args[2].Value)
 		c.script.balanceWrites++

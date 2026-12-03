@@ -519,6 +519,10 @@ func (s *Server) initiateCheckoutPayment(w http.ResponseWriter, r *http.Request)
 			writeJSON(w, http.StatusBadRequest, dto.Err("M-Pesa checkout requires KES currency."))
 			return
 		}
+		if !session.Amount.Equal(session.Amount.Truncate(0)) {
+			writeJSON(w, http.StatusBadRequest, dto.Err("M-Pesa checkout requires a whole-shilling amount."))
+			return
+		}
 	}
 	if method == "CARD" {
 		address, err := mail.ParseAddress(strings.TrimSpace(request.Email))

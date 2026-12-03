@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -19,7 +20,7 @@ type CardPaymentIntent struct {
 
 func (p *Postgres) CreatePendingCardDeposit(ctx context.Context, input CardPaymentIntent) (models.Transaction, error) {
 	input.Provider = strings.ToUpper(strings.TrimSpace(input.Provider))
-	input.Currency = strings.TrimSpace(input.Currency)
+	input.Currency = strings.ToUpper(strings.TrimSpace(input.Currency))
 	input.ExternalID = strings.TrimSpace(input.ExternalID)
 	if input.UserID <= 0 || input.Amount.Sign() <= 0 || input.Currency == "" || input.ExternalID == "" ||
 		(input.Provider != "PAYSTACK" && input.Provider != "STRIPE") {
@@ -47,8 +48,9 @@ func (p *Postgres) ProcessPaystackPaymentSuccess(
 	ctx context.Context,
 	reference string,
 	amount decimal.Decimal,
+	currency string,
 ) (bool, error) {
-	return p.processCardPaymentSuccess(ctx, "PAYSTACK", reference, amount, "")
+	return p.processCardPaymentSuccess(ctx, "PAYSTACK", reference, amount, currency)
 }
 
 func (p *Postgres) ProcessStripePaymentSuccess(
@@ -91,22 +93,43 @@ WHERE external_id = $1 FOR UPDATE`, strings.TrimSpace(externalID)))
 		!strings.EqualFold(transaction.Type, "DEPOSIT") {
 		return false, tx.Commit()
 	}
-	if isFinalTransactionStatus(transaction.Status) {
+	if isFinalTransactionStatus(transaction.Status) ||
+		strings.EqualFold(transaction.Status, "PENDING_REVIEW") {
 		return false, tx.Commit()
 	}
-	walletCurrency := transaction.Currency
-	if currency != "" {
-		walletCurrency = currency
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	expectedCurrency := strings.ToUpper(strings.TrimSpace(transaction.Currency))
+	if !amount.Equal(transaction.Amount) || currency != expectedCurrency {
+		metadata := readTransactionMetadata(transaction.Metadata)
+		metadata["reviewRequired"] = true
+		metadata["reviewReason"] = "card payment amount or currency does not match the pending intent"
+		metadata["expectedAmount"] = transaction.Amount.String()
+		metadata["receivedAmount"] = amount.String()
+		metadata["expectedCurrency"] = expectedCurrency
+		metadata["receivedCurrency"] = currency
+		encodedMetadata, err := json.Marshal(metadata)
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE transactions SET status = 'PENDING_REVIEW', metadata = $2, updated_at = CURRENT_TIMESTAMP
+WHERE id = $1`, transaction.ID, string(encodedMetadata)); err != nil {
+			return false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	walletID, err := lockWalletForUser(ctx, tx, transaction.UserID)
 	if err != nil {
 		return false, err
 	}
-	balance, err := balanceForUpdate(ctx, tx, walletID, walletCurrency)
+	balance, err := balanceForUpdate(ctx, tx, walletID, transaction.Currency)
 	if err != nil {
 		return false, err
 	}
-	if err := setBalance(ctx, tx, walletID, walletCurrency, balance.Add(amount)); err != nil {
+	if err := setBalance(ctx, tx, walletID, transaction.Currency, balance.Add(amount)); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `

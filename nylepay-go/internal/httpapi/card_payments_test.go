@@ -28,6 +28,7 @@ type cardPaymentTestBackend struct {
 	pendingCalls      int
 	paystackReference string
 	paystackAmount    decimal.Decimal
+	paystackCurrency  string
 	paystackCalls     int
 	stripeIntentID    string
 	stripeAmount      int64
@@ -48,9 +49,10 @@ func (f *cardPaymentTestBackend) ProcessPaystackPaymentSuccess(
 	_ context.Context,
 	reference string,
 	amount decimal.Decimal,
+	currency string,
 ) (bool, error) {
 	f.paystackCalls++
-	f.paystackReference, f.paystackAmount = reference, amount
+	f.paystackReference, f.paystackAmount, f.paystackCurrency = reference, amount, currency
 	return true, nil
 }
 
@@ -125,9 +127,10 @@ func TestCardWebhooksVerifySignaturesAndProcessSuccessEvents(t *testing.T) {
 		t.Fatalf("Paystack webhook status=%d body=%s", paystackResponse.Code, paystackResponse.Body.String())
 	}
 	if backend.paystackCalls != 1 || backend.paystackReference != "NPY-PS-1234" ||
-		!backend.paystackAmount.Equal(decimal.RequireFromString("1234.5")) {
-		t.Fatalf("Paystack callback reference=%q amount=%s calls=%d",
-			backend.paystackReference, backend.paystackAmount, backend.paystackCalls)
+		!backend.paystackAmount.Equal(decimal.RequireFromString("1234.5")) ||
+		backend.paystackCurrency != "KES" {
+		t.Fatalf("Paystack callback reference=%q amount=%s currency=%q calls=%d",
+			backend.paystackReference, backend.paystackAmount, backend.paystackCurrency, backend.paystackCalls)
 	}
 
 	stripePayload := `{"type":"payment_intent.succeeded","data":{"object":{"id":"pi_1234","amount":1999,"currency":"usd"}}}`

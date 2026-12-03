@@ -19,13 +19,13 @@ How money enters the NylePay ecosystem:
 
 ### A. M-Pesa (C2B / STK Push)
 - **Gateway**: Safaricom M-Pesa Daraja API.
-- **Process**: User triggers an STK Push on their phone.
-- **Settlement**: M-Pesa sends a `HTTP POST` callback to our webhook. Upon successful validation, we credit the user's **KSH Wallet** instantly.
+- **Process**: User triggers an STK Push for a whole-shilling amount on their phone.
+- **Settlement**: The callback is checked against the provider's STK status and the pending transaction amount. A missing or mismatched amount is recorded as `PENDING_REVIEW`; it does not credit the wallet automatically. A matching successful callback credits the **KSH Wallet** once.
 
 ### B. Card Payments (Visa / Mastercard)
 - **Gateways**: **Stripe** (International) & **Paystack** (Africa).
 - **Process**: User enters card details via secure hosted fields.
-- **Settlement**: Stripe/Paystack processes the charge and notifies NylePay via webhook. We credit the user's **USD or KSH Wallet**.
+- **Settlement**: Stripe/Paystack processes the charge and notifies NylePay via a signed webhook. The reported amount and currency must match the pending payment intent. A mismatch is recorded as `PENDING_REVIEW` and is not credited automatically; matching payments credit the intended wallet currency once.
 
 ### C. Bank Transfers
 - **Gateway**: **Flutterwave** / **Paystack**.

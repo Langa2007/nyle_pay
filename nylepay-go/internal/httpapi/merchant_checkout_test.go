@@ -25,6 +25,7 @@ type merchantCheckoutTestBackend struct {
 	walletPaymentCall int
 	callbackCalls     int
 	callbackResult    string
+	callbackAmount     *decimal.Decimal
 }
 
 func (f *merchantCheckoutTestBackend) RegisterMerchant(_ context.Context, merchant models.Merchant) (models.Merchant, error) {
@@ -147,11 +148,20 @@ func (f *merchantCheckoutTestBackend) TransactionByExternalID(
 }
 
 func (f *merchantCheckoutTestBackend) SettleMpesaCallback(
-	_ context.Context, _, resultCode, _, _ string, _ *decimal.Decimal, _ map[string]any,
+	_ context.Context, _, resultCode, _, _ string, callbackAmount *decimal.Decimal, _ map[string]any,
 ) (bool, error) {
 	f.callbackCalls++
 	f.callbackResult = resultCode
-	f.session.Status = "COMPLETED"
+	f.callbackAmount = callbackAmount
+	if resultCode == "0" &&
+		(!f.session.Amount.Equal(f.session.Amount.Truncate(0)) ||
+			callbackAmount == nil || !callbackAmount.Equal(f.session.Amount.Ceil())) {
+		f.session.Status = "PENDING_REVIEW"
+	} else if resultCode == "0" {
+		f.session.Status = "COMPLETED"
+	} else {
+		f.session.Status = "FAILED"
+	}
 	return true, nil
 }
 
@@ -383,6 +393,46 @@ func TestMpesaCheckoutCallbackCompletesSession(t *testing.T) {
 	if duplicateResponse.Code != http.StatusOK || backend.callbackCalls != 1 {
 		t.Fatalf("duplicate M-Pesa callback was not idempotent: status=%d calls=%d",
 			duplicateResponse.Code, backend.callbackCalls)
+	}
+}
+
+func TestMpesaCheckoutCallbackAmountMismatchRequiresReview(t *testing.T) {
+	server, backend, _ := newMerchantCheckoutTestServer(t)
+	server.mpesa = &merchantCheckoutTestMpesa{}
+	backend.session.ProviderIntentID = "MPESA-REQ-11"
+	callback := `{"Body":{"stkCallback":{"CheckoutRequestID":"MPESA-REQ-11","ResultCode":0,"CallbackMetadata":{"Item":[{"Name":"Amount","Value":249}]}}}}`
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/webhook/mpesa", strings.NewReader(callback))
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || backend.callbackCalls != 1 ||
+		backend.session.Status != "PENDING_REVIEW" || backend.callbackAmount == nil ||
+		!backend.callbackAmount.Equal(decimal.NewFromInt(249)) {
+		t.Fatalf("mismatched checkout callback status=%d calls=%d session=%+v amount=%v body=%s",
+			response.Code, backend.callbackCalls, backend.session, backend.callbackAmount, response.Body)
+	}
+
+	replay := httptest.NewRequest(http.MethodPost, "/api/payments/webhook/mpesa", strings.NewReader(callback))
+	replayResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(replayResponse, replay)
+	if replayResponse.Code != http.StatusOK || backend.callbackCalls != 1 {
+		t.Fatalf("reviewed checkout callback was not safely acknowledged: status=%d calls=%d",
+			replayResponse.Code, backend.callbackCalls)
+	}
+}
+
+func TestMpesaCheckoutRejectsFractionalShillingAmount(t *testing.T) {
+	server, backend, _ := newMerchantCheckoutTestServer(t)
+	server.mpesa = &merchantCheckoutTestMpesa{}
+	backend.session.Amount = decimal.RequireFromString("250.50")
+	request := httptest.NewRequest(http.MethodPost,
+		"/api/merchant/pay/NPY-LNK-TEST/initiate",
+		strings.NewReader(`{"method":"MPESA","phone":"254712345678"}`))
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	provider := server.mpesa.(*merchantCheckoutTestMpesa)
+	if response.Code != http.StatusBadRequest || provider.initiateCalls != 0 {
+		t.Fatalf("fractional checkout status=%d provider calls=%d: %s",
+			response.Code, provider.initiateCalls, response.Body)
 	}
 }
 

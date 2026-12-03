@@ -598,6 +598,10 @@ func (s *Server) mpesaDeposit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Amount must be greater than zero")
 		return
 	}
+	if !request.Amount.Equal(request.Amount.Truncate(0)) {
+		writeError(w, http.StatusBadRequest, "M-Pesa deposits must be a whole-shilling amount")
+		return
+	}
 	currency := strings.ToUpper(strings.TrimSpace(request.Currency))
 	if currency != "KSH" && currency != "KES" {
 		writeError(w, http.StatusBadRequest, "MPesa deposits are only supported in KSH/KES")
@@ -885,7 +889,9 @@ func (s *Server) mpesaWebhook(w http.ResponseWriter, r *http.Request) {
 			writeText(w, http.StatusServiceUnavailable, "Error processing callback")
 			return
 		}
-		if strings.EqualFold(session.Status, "COMPLETED") || strings.EqualFold(session.Status, "FAILED") {
+		if strings.EqualFold(session.Status, "COMPLETED") ||
+			strings.EqualFold(session.Status, "FAILED") ||
+			strings.EqualFold(session.Status, "PENDING_REVIEW") {
 			writeText(w, http.StatusOK, "Callback processed successfully")
 			return
 		}
@@ -901,11 +907,6 @@ func (s *Server) mpesaWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		callbackAmount := mpesaDecimal(details["Amount"])
-		if resultCode == "0" &&
-			(callbackAmount == nil || !callbackAmount.Equal(session.Amount.Ceil())) {
-			writeText(w, http.StatusServiceUnavailable, "Error processing callback")
-			return
-		}
 		if _, err := backend.SettleMpesaCallback(
 			r.Context(), checkoutID, resultCode, mpesaString(details["MpesaReceiptNumber"]),
 			mpesaString(details["PhoneNumber"]), callbackAmount, details,
@@ -924,7 +925,9 @@ func (s *Server) mpesaWebhook(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusOK, "Callback processed successfully")
 		return
 	}
-	if strings.EqualFold(transaction.Status, "COMPLETED") || strings.EqualFold(transaction.Status, "FAILED") {
+	if strings.EqualFold(transaction.Status, "COMPLETED") ||
+		strings.EqualFold(transaction.Status, "FAILED") ||
+		strings.EqualFold(transaction.Status, "PENDING_REVIEW") {
 		writeText(w, http.StatusOK, "Callback processed successfully")
 		return
 	}
@@ -941,13 +944,6 @@ func (s *Server) mpesaWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	callbackAmount := mpesaDecimal(details["Amount"])
-	if resultCode == "0" {
-		expectedAmount := decimal.NewFromInt(int64(int32(transaction.Amount.IntPart())))
-		if callbackAmount == nil || !callbackAmount.Equal(expectedAmount) {
-			writeText(w, http.StatusServiceUnavailable, "Error processing callback")
-			return
-		}
-	}
 	_, err = backend.SettleMpesaCallback(
 		r.Context(),
 		checkoutID,

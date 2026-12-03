@@ -1396,12 +1396,14 @@ func (p *Postgres) SettleMpesaCallback(
 	transaction, err := scanTransaction(tx.QueryRowContext(ctx,
 		`SELECT `+transactionColumns+` FROM transactions WHERE external_id = $1 FOR UPDATE`, externalID))
 	if errors.Is(err, ErrNotFound) {
-		return p.settleCheckoutMpesaCallback(ctx, tx, externalID, resultCode)
+		return p.settleCheckoutMpesaCallback(ctx, tx, externalID, resultCode, callbackAmount)
 	}
 	if err != nil {
 		return false, err
 	}
-	if strings.EqualFold(transaction.Status, "COMPLETED") || strings.EqualFold(transaction.Status, "FAILED") {
+	if strings.EqualFold(transaction.Status, "COMPLETED") ||
+		strings.EqualFold(transaction.Status, "FAILED") ||
+		strings.EqualFold(transaction.Status, "PENDING_REVIEW") {
 		return false, nil
 	}
 
@@ -1418,50 +1420,55 @@ func (p *Postgres) SettleMpesaCallback(
 
 	status := "FAILED"
 	if resultCode == "0" {
-		status = "COMPLETED"
-		amountToCredit := transaction.Amount
-		if callbackAmount != nil {
-			amountToCredit = *callbackAmount
-			if !callbackAmount.Equal(transaction.Amount) {
-				metadata["reviewRequired"] = true
-				metadata["amountMismatch"] = true
-				metadata["requestedAmount"] = transaction.Amount
-				metadata["callbackAmount"] = *callbackAmount
+		if callbackAmount == nil || callbackAmount.Sign() <= 0 ||
+			!callbackAmount.Equal(transaction.Amount) {
+			status = "PENDING_REVIEW"
+			metadata["reviewRequired"] = true
+			metadata["amountMismatch"] = true
+			metadata["reviewReason"] = "M-Pesa callback amount does not match the pending deposit"
+			metadata["requestedAmount"] = transaction.Amount.String()
+			if callbackAmount == nil {
+				metadata["callbackAmountMissing"] = true
+			} else {
+				metadata["callbackAmount"] = callbackAmount.String()
 			}
+		} else {
+			status = "COMPLETED"
 		}
-
-		var walletID int64
-		err = tx.QueryRowContext(ctx,
-			`SELECT id FROM wallets WHERE user_id = $1 ORDER BY id LIMIT 1 FOR UPDATE`,
-			transaction.UserID).Scan(&walletID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, ErrNotFound
-		}
-		if err != nil {
-			return false, err
-		}
-		balance, err := balanceForUpdate(ctx, tx, walletID, transaction.Currency)
-		if err != nil {
-			return false, err
-		}
-		if err := setBalance(ctx, tx, walletID, transaction.Currency, balance.Add(amountToCredit)); err != nil {
-			return false, err
-		}
-		if phoneNumber != "" {
-			encryptedPhone, err := p.encryptPII(phoneNumber)
+		if status == "COMPLETED" {
+			var walletID int64
+			err = tx.QueryRowContext(ctx,
+				`SELECT id FROM wallets WHERE user_id = $1 ORDER BY id LIMIT 1 FOR UPDATE`,
+				transaction.UserID).Scan(&walletID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, ErrNotFound
+			}
 			if err != nil {
 				return false, err
 			}
-			phoneHash, err := p.piiLookupHash("mpesa", phoneNumber)
+			balance, err := balanceForUpdate(ctx, tx, walletID, transaction.Currency)
 			if err != nil {
 				return false, err
 			}
-			if _, err := tx.ExecContext(ctx, `
+			if err := setBalance(ctx, tx, walletID, transaction.Currency, balance.Add(*callbackAmount)); err != nil {
+				return false, err
+			}
+			if phoneNumber != "" {
+				encryptedPhone, err := p.encryptPII(phoneNumber)
+				if err != nil {
+					return false, err
+				}
+				phoneHash, err := p.piiLookupHash("mpesa", phoneNumber)
+				if err != nil {
+					return false, err
+				}
+				if _, err := tx.ExecContext(ctx, `
 UPDATE users
 SET mpesa_number = $2, mpesa_lookup_hash = $3
 WHERE id = $1 AND (mpesa_number IS NULL OR mpesa_number = '')`,
-				transaction.UserID, encryptedPhone, phoneHash); err != nil {
-				return false, err
+					transaction.UserID, encryptedPhone, phoneHash); err != nil {
+					return false, err
+				}
 			}
 		}
 	}
