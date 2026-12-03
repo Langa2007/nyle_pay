@@ -81,6 +81,14 @@ class UserProfile {
   }
 
   String get firstName => name.split(' ').first;
+  String get maskedAccountNumber {
+    final value = accountNumber.trim();
+    if (value.isEmpty) return '';
+    final visibleLength = value.length < 6 ? value.length : 6;
+    final maskLength = value.length - visibleLength;
+    return '${value.substring(0, visibleLength)}${List.filled(maskLength, '*').join()}';
+  }
+
   String get initials {
     final parts = name.trim().split(RegExp(r'\s+'));
     if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();

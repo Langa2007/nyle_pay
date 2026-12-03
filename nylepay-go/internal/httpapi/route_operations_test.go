@@ -22,7 +22,7 @@ type routeOperationsTestBackend struct {
 }
 
 func (f *routeOperationsTestBackend) UserByIdentifier(_ context.Context, identifier string) (models.User, error) {
-	if identifier != "NPY00000042" {
+	if identifier != "NPY22222242" && identifier != "ada@example.com" {
 		return models.User{}, store.ErrNotFound
 	}
 	return f.recipient, nil
@@ -43,6 +43,23 @@ func (f *routeOperationsTestBackend) RouteTransaction(_ context.Context, userID 
 		return models.Transaction{}, store.ErrNotFound
 	}
 	return f.transaction, nil
+}
+
+func TestRouteExecuteRequiresAccountNumberForHighValueContactTransfer(t *testing.T) {
+	server, token := cryptoAuthenticatedServer(cryptoTestBackend())
+	backend := &routeOperationsTestBackend{Backend: server.backend, recipient: models.User{ID: 77}}
+	server.backend = backend
+	request := httptest.NewRequest(http.MethodPost, "/api/routes/execute", strings.NewReader(
+		`{"sourceRail":"WALLET","destinationRail":"WALLET","sourceAsset":"KSH","amount":"10000.01","destination":{"recipientIdentifier":"ada@example.com"}}`,
+	))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || backend.calls != 0 ||
+		!strings.Contains(response.Body.String(), "NylePay account number") {
+		t.Fatalf("high-value contact transfer = %d %s; calls=%d",
+			response.Code, response.Body.String(), backend.calls)
+	}
 }
 
 func TestRouteQuoteAndCapabilitiesArePublic(t *testing.T) {
@@ -105,7 +122,7 @@ func TestRouteExecuteUsesAuthenticatedUserAndRoutesSupportedWalletOperations(t *
 	}
 	server.backend = backend
 	request := httptest.NewRequest(http.MethodPost, "/api/routes/execute", strings.NewReader(
-		`{"userId":999,"sourceRail":"WALLET","destinationRail":"WALLET","sourceAsset":"KSH","amount":"60000","purpose":"rent","idempotencyKey":"rent-2026-01","destination":{"accountNumber":"NPY00000042"}}`,
+		`{"userId":999,"sourceRail":"WALLET","destinationRail":"WALLET","sourceAsset":"KSH","amount":"60000","purpose":"rent","idempotencyKey":"rent-2026-01","destination":{"accountNumber":"NPY22222242"}}`,
 	))
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
@@ -229,7 +246,7 @@ func TestRouteHandlerSurfacesIdempotencyConflict(t *testing.T) {
 	}
 	server.backend = backend
 	request := httptest.NewRequest(http.MethodPost, "/api/routes/execute", strings.NewReader(
-		`{"sourceRail":"WALLET","destinationRail":"WALLET","sourceAsset":"KSH","amount":"10","idempotencyKey":"same-key","destination":{"accountNumber":"NPY00000042"}}`,
+		`{"sourceRail":"WALLET","destinationRail":"WALLET","sourceAsset":"KSH","amount":"10","idempotencyKey":"same-key","destination":{"accountNumber":"NPY22222242"}}`,
 	))
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()

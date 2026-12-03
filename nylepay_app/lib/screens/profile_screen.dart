@@ -40,7 +40,7 @@ class ProfileScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      profile.accountNumber,
+                      profile.maskedAccountNumber,
                       style: const TextStyle(
                         color: NyleColors.slate,
                         fontWeight: FontWeight.w700,

@@ -44,7 +44,7 @@ const checkoutSessionColumns = `id, merchant_id, customer_id, amount,
     COALESCE(redirect_url, ''), COALESCE(callback_url, ''),
     COALESCE(metadata, ''), created_at, expires_at`
 
-func scanMerchant(row rowScanner) (models.Merchant, error) {
+func (p *Postgres) scanMerchant(row rowScanner) (models.Merchant, error) {
 	var merchant models.Merchant
 	err := row.Scan(
 		&merchant.ID, &merchant.UserID, &merchant.BusinessName, &merchant.BusinessEmail,
@@ -57,10 +57,22 @@ func scanMerchant(row rowScanner) (models.Merchant, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.Merchant{}, ErrNotFound
 	}
+	if err != nil {
+		return models.Merchant{}, err
+	}
+	for _, field := range []*string{
+		&merchant.BusinessName, &merchant.BusinessEmail, &merchant.SettlementPhone,
+		&merchant.SettlementBankAccount, &merchant.SettlementBankName,
+	} {
+		*field, err = p.decryptPII(*field)
+		if err != nil {
+			return models.Merchant{}, err
+		}
+	}
 	return merchant, err
 }
 
-func scanCheckoutSession(row rowScanner) (models.CheckoutSession, error) {
+func (p *Postgres) scanCheckoutSession(row rowScanner) (models.CheckoutSession, error) {
 	var session models.CheckoutSession
 	err := row.Scan(
 		&session.ID, &session.MerchantID, &session.CustomerID, &session.Amount,
@@ -72,17 +84,33 @@ func scanCheckoutSession(row rowScanner) (models.CheckoutSession, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.CheckoutSession{}, ErrNotFound
 	}
+	if err != nil {
+		return models.CheckoutSession{}, err
+	}
+	session.CustomerEmail, err = p.decryptPII(session.CustomerEmail)
+	if err != nil {
+		return models.CheckoutSession{}, err
+	}
+	session.CustomerPhone, err = p.decryptPII(session.CustomerPhone)
 	return session, err
 }
 
 func (p *Postgres) RegisterMerchant(ctx context.Context, merchant models.Merchant) (models.Merchant, error) {
-	result, err := scanMerchant(p.db.QueryRowContext(ctx, `
+	encryptedName, err := p.encryptPII(merchant.BusinessName)
+	if err != nil {
+		return models.Merchant{}, err
+	}
+	encryptedEmail, err := p.encryptPII(merchant.BusinessEmail)
+	if err != nil {
+		return models.Merchant{}, err
+	}
+	result, err := p.scanMerchant(p.db.QueryRowContext(ctx, `
 INSERT INTO merchants (
     user_id, business_name, business_email, webhook_url, webhook_secret,
     public_key, encrypted_secret_key, status, kyc_status
 ) VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, ''), $5, $6, $7, 'PENDING', 'NONE')
 RETURNING `+merchantColumns,
-		merchant.UserID, merchant.BusinessName, merchant.BusinessEmail, merchant.WebhookURL,
+		merchant.UserID, encryptedName, encryptedEmail, merchant.WebhookURL,
 		merchant.WebhookSecret, merchant.PublicKey, merchant.EncryptedSecretKey))
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -94,12 +122,12 @@ RETURNING `+merchantColumns,
 }
 
 func (p *Postgres) MerchantByUserID(ctx context.Context, userID int64) (models.Merchant, error) {
-	return scanMerchant(p.db.QueryRowContext(ctx,
+	return p.scanMerchant(p.db.QueryRowContext(ctx,
 		`SELECT `+merchantColumns+` FROM merchants WHERE user_id = $1`, userID))
 }
 
 func (p *Postgres) MerchantByID(ctx context.Context, merchantID int64) (models.Merchant, error) {
-	return scanMerchant(p.db.QueryRowContext(ctx,
+	return p.scanMerchant(p.db.QueryRowContext(ctx,
 		`SELECT `+merchantColumns+` FROM merchants WHERE id = $1`, merchantID))
 }
 
@@ -152,7 +180,7 @@ func (p *Postgres) ReserveMerchantAPITransfer(
 	}
 	defer tx.Rollback()
 
-	merchant, err := scanMerchant(tx.QueryRowContext(ctx,
+	merchant, err := p.scanMerchant(tx.QueryRowContext(ctx,
 		`SELECT `+merchantColumns+` FROM merchants WHERE id = $1 FOR UPDATE`, merchantID))
 	if err != nil {
 		return models.Transaction{}, err
@@ -289,14 +317,26 @@ func (p *Postgres) UpdateMerchantSettlementAccount(
 	var result sql.Result
 	var err error
 	if strings.EqualFold(accountType, "MPESA") {
+		encryptedPhone, encryptErr := p.encryptPII(phone)
+		if encryptErr != nil {
+			return encryptErr
+		}
 		result, err = p.db.ExecContext(ctx, `
 UPDATE merchants SET settlement_phone = $1, settlement_currency = 'KES'
-WHERE user_id = $2`, phone, userID)
+WHERE user_id = $2`, encryptedPhone, userID)
 	} else {
+		encryptedBankName, encryptErr := p.encryptPII(bankName)
+		if encryptErr != nil {
+			return encryptErr
+		}
+		encryptedAccount, encryptErr := p.encryptPII(accountNumber)
+		if encryptErr != nil {
+			return encryptErr
+		}
 		result, err = p.db.ExecContext(ctx, `
 UPDATE merchants SET settlement_bank_name = $1, settlement_bank_account = $2,
     settlement_currency = $3
-WHERE user_id = $4`, bankName, accountNumber, currency, userID)
+WHERE user_id = $4`, encryptedBankName, encryptedAccount, currency, userID)
 	}
 	if err != nil {
 		return err
@@ -332,7 +372,7 @@ func (p *Postgres) CreateMerchantCheckoutSession(
 	if !strings.EqualFold(status, "ACTIVE") {
 		return models.CheckoutSession{}, ErrInactiveAccount
 	}
-	created, err := scanCheckoutSession(tx.QueryRowContext(ctx, `
+	created, err := p.scanCheckoutSession(tx.QueryRowContext(ctx, `
 INSERT INTO checkout_sessions (
     merchant_id, amount, currency, description, reference, redirect_url,
     callback_url, status, created_at, expires_at
@@ -363,7 +403,7 @@ FROM checkout_sessions WHERE merchant_id = $1 ORDER BY created_at DESC`, merchan
 	defer rows.Close()
 	sessions := make([]models.CheckoutSession, 0)
 	for rows.Next() {
-		session, err := scanCheckoutSession(rows)
+		session, err := p.scanCheckoutSession(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -376,7 +416,7 @@ func (p *Postgres) CheckoutSessionByReference(
 	ctx context.Context,
 	reference string,
 ) (models.CheckoutSession, string, error) {
-	session, err := scanCheckoutSession(p.db.QueryRowContext(ctx, `
+	session, err := p.scanCheckoutSession(p.db.QueryRowContext(ctx, `
 SELECT `+checkoutSessionColumns+`
 FROM checkout_sessions WHERE reference = $1`, reference))
 	if err != nil {
@@ -398,7 +438,7 @@ func (p *Postgres) CheckoutSessionByProviderIntentID(
 	ctx context.Context,
 	intentID string,
 ) (models.CheckoutSession, error) {
-	return scanCheckoutSession(p.db.QueryRowContext(ctx, `
+	return p.scanCheckoutSession(p.db.QueryRowContext(ctx, `
 SELECT `+checkoutSessionColumns+`
 FROM checkout_sessions WHERE provider_intent_id = $1`, intentID))
 }
@@ -414,10 +454,18 @@ func (p *Postgres) UpdateCheckoutPaymentDetails(
 	ctx context.Context,
 	reference, method, email, phone string,
 ) error {
+	encryptedEmail, err := p.encryptPII(email)
+	if err != nil {
+		return err
+	}
+	encryptedPhone, err := p.encryptPII(phone)
+	if err != nil {
+		return err
+	}
 	result, err := p.db.ExecContext(ctx, `
 UPDATE checkout_sessions
 SET payment_method = $1, customer_email = $2, customer_phone = $3
-WHERE reference = $4 AND status = 'PENDING'`, method, email, phone, reference)
+WHERE reference = $4 AND status = 'PENDING'`, method, encryptedEmail, encryptedPhone, reference)
 	if err != nil {
 		return err
 	}
@@ -450,7 +498,7 @@ func checkoutUpdateResult(result sql.Result) error {
 }
 
 func (p *Postgres) ActivateMerchant(ctx context.Context, merchantID int64) (models.Merchant, error) {
-	merchant, err := scanMerchant(p.db.QueryRowContext(ctx, `
+	merchant, err := p.scanMerchant(p.db.QueryRowContext(ctx, `
 UPDATE merchants SET status = 'ACTIVE' WHERE id = $1 RETURNING `+merchantColumns, merchantID))
 	return merchant, err
 }
@@ -466,7 +514,7 @@ func (p *Postgres) CheckoutWalletPayment(
 	}
 	defer tx.Rollback()
 
-	session, err := scanCheckoutSession(tx.QueryRowContext(ctx,
+	session, err := p.scanCheckoutSession(tx.QueryRowContext(ctx,
 		`SELECT `+checkoutSessionColumns+` FROM checkout_sessions WHERE reference = $1 FOR UPDATE`,
 		reference))
 	if err != nil {
@@ -486,7 +534,7 @@ func (p *Postgres) CheckoutWalletPayment(
 		return models.CheckoutSession{}, ErrCheckoutExpired
 	}
 
-	merchant, err := scanMerchant(tx.QueryRowContext(ctx,
+	merchant, err := p.scanMerchant(tx.QueryRowContext(ctx,
 		`SELECT `+merchantColumns+` FROM merchants WHERE id = $1 FOR UPDATE`, session.MerchantID))
 	if err != nil {
 		return models.CheckoutSession{}, err
@@ -608,7 +656,7 @@ func (p *Postgres) InitiateMerchantRefund(
 	if err := json.Unmarshal([]byte(transaction.Metadata), &metadata); err != nil || metadata.CheckoutReference == "" {
 		return models.Refund{}, ErrMerchantPaymentNotRefundable
 	}
-	session, err := scanCheckoutSession(tx.QueryRowContext(ctx,
+	session, err := p.scanCheckoutSession(tx.QueryRowContext(ctx,
 		`SELECT `+checkoutSessionColumns+` FROM checkout_sessions WHERE reference = $1 FOR UPDATE`,
 		metadata.CheckoutReference))
 	if err != nil {
@@ -634,7 +682,7 @@ func (p *Postgres) InitiateMerchantRefund(
 		return models.Refund{}, ErrInvalidRefundAmount
 	}
 
-	merchant, err := scanMerchant(tx.QueryRowContext(ctx,
+	merchant, err := p.scanMerchant(tx.QueryRowContext(ctx,
 		`SELECT `+merchantColumns+` FROM merchants WHERE id = $1 FOR UPDATE`, merchantID))
 	if err != nil {
 		return models.Refund{}, err
@@ -755,7 +803,7 @@ func (p *Postgres) settleCheckoutMpesaCallback(
 	tx *sql.Tx,
 	externalID, resultCode string,
 ) (bool, error) {
-	session, err := scanCheckoutSession(tx.QueryRowContext(ctx, `
+	session, err := p.scanCheckoutSession(tx.QueryRowContext(ctx, `
 SELECT `+checkoutSessionColumns+`
 FROM checkout_sessions WHERE provider_intent_id = $1 FOR UPDATE`, externalID))
 	if errors.Is(err, ErrNotFound) {
@@ -770,7 +818,7 @@ FROM checkout_sessions WHERE provider_intent_id = $1 FOR UPDATE`, externalID))
 	status := "FAILED"
 	if resultCode == "0" {
 		status = "COMPLETED"
-		merchant, err := scanMerchant(tx.QueryRowContext(ctx,
+		merchant, err := p.scanMerchant(tx.QueryRowContext(ctx,
 			`SELECT `+merchantColumns+` FROM merchants WHERE id = $1 FOR UPDATE`, session.MerchantID))
 		if err != nil {
 			return false, err

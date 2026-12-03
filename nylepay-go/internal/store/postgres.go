@@ -32,8 +32,9 @@ var (
 )
 
 type Postgres struct {
-	db       *sql.DB
-	feeRates FeeRates
+	db            *sql.DB
+	feeRates      FeeRates
+	encryptionKey string
 }
 
 type FeeRates struct {
@@ -69,32 +70,34 @@ func ParseFeeRates(exciseRate, vatRate string) (FeeRates, error) {
 	return FeeRates{ExciseRate: excise, VATRate: vat}, nil
 }
 
-func NewPostgres(db *sql.DB, configuredRates ...FeeRates) *Postgres {
+func NewPostgres(db *sql.DB, encryptionKey string, configuredRates ...FeeRates) *Postgres {
 	rates := DefaultFeeRates()
 	if len(configuredRates) > 0 {
 		rates = configuredRates[0]
 	}
-	return &Postgres{db: db, feeRates: rates}
+	return &Postgres{db: db, feeRates: rates, encryptionKey: encryptionKey}
 }
 
 func (p *Postgres) EnsureSchema(ctx context.Context) error {
 	const schema = `
 CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY,
-    full_name VARCHAR(255) NOT NULL,
-    email VARCHAR(255) NOT NULL UNIQUE,
+    full_name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    email_lookup_hash VARCHAR(64),
     password VARCHAR(255) NOT NULL,
     email_verified BOOLEAN NOT NULL DEFAULT FALSE,
     email_verification_token VARCHAR(255),
     email_verification_expires_at TIMESTAMP,
     role VARCHAR(32) NOT NULL DEFAULT 'USER',
     account_number VARCHAR(32) UNIQUE,
-    mpesa_number VARCHAR(32) UNIQUE,
+    mpesa_number TEXT UNIQUE,
+    mpesa_lookup_hash VARCHAR(64),
     mpesa_verified BOOLEAN NOT NULL DEFAULT FALSE,
-    bank_account_number VARCHAR(64),
-    bank_name VARCHAR(255),
+    bank_account_number TEXT,
+    bank_name TEXT,
     bank_verification_status VARCHAR(32) NOT NULL DEFAULT 'NONE',
-    crypto_address VARCHAR(255),
+    crypto_address TEXT,
     kyc_status VARCHAR(32) NOT NULL DEFAULT 'NONE',
     kyc_provider VARCHAR(64),
     kyc_reference VARCHAR(255),
@@ -112,17 +115,72 @@ CREATE TABLE IF NOT EXISTS users (
     legal_hold_reason TEXT,
     legal_hold_until TIMESTAMP,
     legal_hold_updated_at TIMESTAMP,
+    last_activity_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mpesa_verified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_lookup_hash VARCHAR(64);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mpesa_lookup_hash VARCHAR(64);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_token VARCHAR(255);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_expires_at TIMESTAMP;
+ALTER TABLE users ALTER COLUMN full_name TYPE TEXT;
+ALTER TABLE users ALTER COLUMN email TYPE TEXT;
+ALTER TABLE users ALTER COLUMN mpesa_number TYPE TEXT;
+ALTER TABLE users ALTER COLUMN bank_account_number TYPE TEXT;
+ALTER TABLE users ALTER COLUMN bank_name TYPE TEXT;
+ALTER TABLE users ALTER COLUMN crypto_address TYPE TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lookup_hash
+    ON users(email_lookup_hash) WHERE email_lookup_hash IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_mpesa_lookup_hash
+    ON users(mpesa_lookup_hash) WHERE mpesa_lookup_hash IS NOT NULL;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_secret VARCHAR(255);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_hold_authority VARCHAR(255);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_hold_reference VARCHAR(255);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_hold_reason TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_hold_until TIMESTAMP;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS legal_hold_updated_at TIMESTAMP;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP;
+CREATE TABLE IF NOT EXISTS issued_account_numbers (
+    account_number VARCHAR(32) PRIMARY KEY,
+    user_id BIGINT NOT NULL UNIQUE,
+    issued_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    retired_at TIMESTAMPTZ
+);
+INSERT INTO issued_account_numbers (account_number, user_id)
+SELECT account_number, id FROM users WHERE account_number IS NOT NULL
+ON CONFLICT (account_number) DO NOTHING;
+CREATE TABLE IF NOT EXISTS user_next_of_kin (
+    user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    relationship TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS succession_claims (
+    id BIGSERIAL PRIMARY KEY,
+    deceased_user_id BIGINT NOT NULL REFERENCES users(id),
+    claimant_user_id BIGINT NOT NULL REFERENCES users(id),
+    target_account_number VARCHAR(32) NOT NULL,
+    relationship TEXT NOT NULL,
+    death_certificate_reference TEXT NOT NULL,
+    succession_document_reference TEXT NOT NULL,
+    payout_method VARCHAR(32) NOT NULL,
+    payout_destination TEXT NOT NULL,
+    payout_account_name TEXT NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'PENDING_REVIEW',
+    previous_account_status VARCHAR(20) NOT NULL,
+    review_notes TEXT,
+    reviewer_user_id BIGINT,
+    reviewed_at TIMESTAMPTZ,
+    payout_reference TEXT,
+    settled_by BIGINT,
+    settled_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_succession_claims_status_created
+    ON succession_claims(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_succession_claims_deceased
+    ON succession_claims(deceased_user_id, status);
 CREATE TABLE IF NOT EXISTS auth_challenges (
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     purpose VARCHAR(64) NOT NULL,
@@ -150,24 +208,34 @@ CREATE TABLE IF NOT EXISTS crypto_wallets (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     chain VARCHAR(20) NOT NULL,
-    address VARCHAR(42) NOT NULL,
+    address TEXT NOT NULL,
+    address_lookup_hash VARCHAR(64),
     encrypted_private_key VARCHAR(1024) NOT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_crypto_wallet_user_chain UNIQUE (user_id, chain)
 );
-CREATE INDEX IF NOT EXISTS idx_crypto_wallets_address ON crypto_wallets (LOWER(address));
+ALTER TABLE crypto_wallets ADD COLUMN IF NOT EXISTS address_lookup_hash VARCHAR(64);
+ALTER TABLE crypto_wallets ALTER COLUMN address TYPE TEXT;
+CREATE INDEX IF NOT EXISTS idx_crypto_wallets_address_hash ON crypto_wallets(address_lookup_hash);
 CREATE TABLE IF NOT EXISTS user_bank_details (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    bank_name VARCHAR(255) NOT NULL,
+    bank_name TEXT NOT NULL,
     bank_code VARCHAR(64) NOT NULL,
-    account_number VARCHAR(64) NOT NULL,
-    account_name VARCHAR(255) NOT NULL,
+    account_number TEXT NOT NULL,
+    account_lookup_hash VARCHAR(64),
+    account_name TEXT NOT NULL,
     verification_status VARCHAR(32) NOT NULL DEFAULT 'VERIFIED',
     verified_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (user_id, bank_code, account_number)
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+ALTER TABLE user_bank_details ADD COLUMN IF NOT EXISTS account_lookup_hash VARCHAR(64);
+ALTER TABLE user_bank_details ALTER COLUMN bank_name TYPE TEXT;
+ALTER TABLE user_bank_details ALTER COLUMN account_number TYPE TEXT;
+ALTER TABLE user_bank_details ALTER COLUMN account_name TYPE TEXT;
+ALTER TABLE user_bank_details DROP CONSTRAINT IF EXISTS user_bank_details_user_id_bank_code_account_number_key;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_bank_account_lookup
+    ON user_bank_details(user_id, bank_code, account_lookup_hash);
 CREATE INDEX IF NOT EXISTS idx_user_bank_details_user ON user_bank_details(user_id, verified_at DESC);
 CREATE TABLE IF NOT EXISTS user_exchange_keys (
     id BIGSERIAL PRIMARY KEY,
@@ -182,8 +250,8 @@ CREATE INDEX IF NOT EXISTS idx_user_exchange_keys_user ON user_exchange_keys(use
 CREATE TABLE IF NOT EXISTS merchants (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    business_name VARCHAR(255),
-    business_email VARCHAR(255),
+    business_name TEXT,
+    business_email TEXT,
     webhook_url TEXT,
     webhook_secret VARCHAR(255),
     public_key VARCHAR(64) UNIQUE,
@@ -194,12 +262,17 @@ CREATE TABLE IF NOT EXISTS merchants (
     settlement_currency VARCHAR(8) NOT NULL DEFAULT 'KES',
     fee_percent NUMERIC(10, 4) NOT NULL DEFAULT 1.5,
     pending_settlement NUMERIC(19, 4) NOT NULL DEFAULT 0,
-    settlement_phone VARCHAR(32),
-    settlement_bank_account VARCHAR(64),
-    settlement_bank_name VARCHAR(255),
+    settlement_phone TEXT,
+    settlement_bank_account TEXT,
+    settlement_bank_name TEXT,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_merchants_user_id UNIQUE (user_id)
 );
+ALTER TABLE merchants ALTER COLUMN business_name TYPE TEXT;
+ALTER TABLE merchants ALTER COLUMN business_email TYPE TEXT;
+ALTER TABLE merchants ALTER COLUMN settlement_phone TYPE TEXT;
+ALTER TABLE merchants ALTER COLUMN settlement_bank_account TYPE TEXT;
+ALTER TABLE merchants ALTER COLUMN settlement_bank_name TYPE TEXT;
 CREATE TABLE IF NOT EXISTS transactions (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL,
@@ -228,8 +301,8 @@ CREATE TABLE IF NOT EXISTS checkout_sessions (
     description TEXT,
     provider VARCHAR(64),
     payment_method VARCHAR(64),
-    customer_email VARCHAR(255),
-    customer_phone VARCHAR(32),
+    customer_email TEXT,
+    customer_phone TEXT,
     provider_intent_id VARCHAR(255),
     reference VARCHAR(255) UNIQUE,
     status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
@@ -239,6 +312,8 @@ CREATE TABLE IF NOT EXISTS checkout_sessions (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     expires_at TIMESTAMP
 );
+ALTER TABLE checkout_sessions ALTER COLUMN customer_email TYPE TEXT;
+ALTER TABLE checkout_sessions ALTER COLUMN customer_phone TYPE TEXT;
 CREATE INDEX IF NOT EXISTS idx_checkout_sessions_merchant_created ON checkout_sessions(merchant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_checkout_sessions_provider_intent ON checkout_sessions(provider_intent_id);
 CREATE TABLE IF NOT EXISTS refunds (
@@ -271,7 +346,19 @@ CREATE TABLE IF NOT EXISTS webhook_delivery_logs (
     next_retry_at TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_wdl_merchant_status ON webhook_delivery_logs(merchant_id, status);
-CREATE INDEX IF NOT EXISTS idx_wdl_status_next_retry ON webhook_delivery_logs(status, next_retry_at);`
+CREATE INDEX IF NOT EXISTS idx_wdl_status_next_retry ON webhook_delivery_logs(status, next_retry_at);
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT,
+    event_type VARCHAR(128) NOT NULL,
+    description TEXT NOT NULL,
+    ip_address VARCHAR(64),
+    user_agent TEXT,
+    outcome VARCHAR(32) NOT NULL,
+    metadata TEXT,
+    timestamp TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_user_timestamp ON audit_logs(user_id, timestamp DESC);`
 	for _, statement := range strings.Split(schema, ";") {
 		if strings.TrimSpace(statement) == "" {
 			continue
@@ -279,6 +366,29 @@ CREATE INDEX IF NOT EXISTS idx_wdl_status_next_retry ON webhook_delivery_logs(st
 		if _, err := p.db.ExecContext(ctx, statement); err != nil {
 			return err
 		}
+	}
+	if _, err := p.db.ExecContext(ctx, `
+CREATE OR REPLACE FUNCTION prevent_audit_log_mutation() RETURNS TRIGGER AS $$
+BEGIN
+    RAISE EXCEPTION 'audit log records are append-only';
+END;
+$$ LANGUAGE plpgsql`); err != nil {
+		return err
+	}
+	if _, err := p.db.ExecContext(ctx, `
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_trigger
+        WHERE tgname = 'audit_logs_immutable' AND NOT tgisinternal
+    ) THEN
+        CREATE TRIGGER audit_logs_immutable
+        BEFORE UPDATE OR DELETE ON audit_logs
+        FOR EACH ROW EXECUTE FUNCTION prevent_audit_log_mutation();
+    END IF;
+END;
+$$`); err != nil {
+		return err
 	}
 	return nil
 }
@@ -331,6 +441,31 @@ type MpesaWithdrawalReservation struct {
 }
 
 func (p *Postgres) CreateUser(ctx context.Context, input Registration) (models.User, error) {
+	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
+	emailHash, err := p.piiLookupHash("email", input.Email)
+	if err != nil {
+		return models.User{}, err
+	}
+	encryptedName, err := p.encryptPII(input.FullName)
+	if err != nil {
+		return models.User{}, err
+	}
+	encryptedEmail, err := p.encryptPII(input.Email)
+	if err != nil {
+		return models.User{}, err
+	}
+	var mpesaHash any
+	encryptedMpesa, err := p.encryptPII(input.MpesaNumber)
+	if err != nil {
+		return models.User{}, err
+	}
+	if input.MpesaNumber != "" {
+		hash, err := p.piiLookupHash("mpesa", input.MpesaNumber)
+		if err != nil {
+			return models.User{}, err
+		}
+		mpesaHash = hash
+	}
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return models.User{}, err
@@ -338,14 +473,18 @@ func (p *Postgres) CreateUser(ctx context.Context, input Registration) (models.U
 	defer tx.Rollback()
 
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)`, input.Email).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM users WHERE email_lookup_hash = $1)`, emailHash,
+	).Scan(&exists); err != nil {
 		return models.User{}, err
 	}
 	if exists {
 		return models.User{}, ErrDuplicateEmail
 	}
 	if input.MpesaNumber != "" {
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE mpesa_number = $1)`, input.MpesaNumber).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx,
+			`SELECT EXISTS(SELECT 1 FROM users WHERE mpesa_lookup_hash = $1)`, mpesaHash,
+		).Scan(&exists); err != nil {
 			return models.User{}, err
 		}
 		if exists {
@@ -353,15 +492,19 @@ func (p *Postgres) CreateUser(ctx context.Context, input Registration) (models.U
 		}
 	}
 
-	var user models.User
-	err = tx.QueryRowContext(ctx, `
-INSERT INTO users (full_name, email, password, mpesa_number, account_status, email_verified)
-VALUES ($1, $2, $3, NULLIF($4, ''), COALESCE(NULLIF($5, ''), 'ACTIVE'), $6)
-RETURNING id, full_name, email, password, role, account_status, failed_login_attempts, lockout_until, created_at`,
-		input.FullName, input.Email, input.Password, input.MpesaNumber,
-		input.AccountStatus, input.EmailVerified,
-	).Scan(&user.ID, &user.FullName, &user.Email, &user.Password, &user.Role, &user.AccountStatus,
-		&user.FailedLoginAttempts, &user.LockoutUntil, &user.CreatedAt)
+	user, err := p.scanUser(tx.QueryRowContext(ctx, `
+INSERT INTO users (
+    full_name, email, email_lookup_hash, password,
+    mpesa_number, mpesa_lookup_hash, account_status, email_verified
+)
+VALUES (
+    $1, $2, $3, $4, NULLIF($5, ''), $6,
+    COALESCE(NULLIF($7, ''), 'ACTIVE'), $8
+)
+RETURNING `+userColumns,
+		encryptedName, encryptedEmail, emailHash, input.Password,
+		encryptedMpesa, mpesaHash, input.AccountStatus, input.EmailVerified,
+	))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -431,6 +574,11 @@ WHERE user_id = $1 ORDER BY id`, userID)
 			rows.Close()
 			return CryptoWalletResult{}, err
 		}
+		existingAddress, err = p.decryptPII(existingAddress)
+		if err != nil {
+			rows.Close()
+			return CryptoWalletResult{}, err
+		}
 		if !hasExisting {
 			address, encryptedKey = existingAddress, existingEncryptedKey
 			hasExisting = true
@@ -451,13 +599,21 @@ WHERE user_id = $1 ORDER BY id`, userID)
 	if strings.TrimSpace(address) == "" || strings.TrimSpace(encryptedKey) == "" {
 		return CryptoWalletResult{}, errors.New("crypto wallet key material is required")
 	}
+	addressHash, err := p.piiLookupHash("crypto_address", address)
+	if err != nil {
+		return CryptoWalletResult{}, err
+	}
+	encryptedAddress, err := p.encryptPII(address)
+	if err != nil {
+		return CryptoWalletResult{}, err
+	}
 
 	for _, chain := range chains {
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO crypto_wallets (user_id, chain, address, encrypted_private_key)
-VALUES ($1, $2, $3, $4)
+INSERT INTO crypto_wallets (user_id, chain, address, address_lookup_hash, encrypted_private_key)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (user_id, chain) DO NOTHING`,
-			userID, chain, address, encryptedKey,
+			userID, chain, encryptedAddress, addressHash, encryptedKey,
 		); err != nil {
 			return CryptoWalletResult{}, err
 		}
@@ -484,7 +640,7 @@ ON CONFLICT (wallet_id, currency_code) DO NOTHING`, walletID, currency); err != 
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET crypto_address = $1 WHERE id = $2`, address, userID,
+		`UPDATE users SET crypto_address = $1 WHERE id = $2`, encryptedAddress, userID,
 	); err != nil {
 		return CryptoWalletResult{}, err
 	}
@@ -506,7 +662,7 @@ const businessMerchantColumns = `id, user_id, COALESCE(business_name, ''),
     COALESCE(encrypted_secret_key, ''), COALESCE(status, 'PENDING'),
     COALESCE(kyc_status, 'NONE')`
 
-func scanBusinessMerchant(row *sql.Row) (models.Merchant, error) {
+func (p *Postgres) scanBusinessMerchant(row *sql.Row) (models.Merchant, error) {
 	var merchant models.Merchant
 	err := row.Scan(
 		&merchant.ID, &merchant.UserID, &merchant.BusinessName, &merchant.BusinessEmail,
@@ -515,6 +671,15 @@ func scanBusinessMerchant(row *sql.Row) (models.Merchant, error) {
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.Merchant{}, ErrNotFound
+	}
+	if err != nil {
+		return models.Merchant{}, err
+	}
+	for _, field := range []*string{&merchant.BusinessName, &merchant.BusinessEmail} {
+		*field, err = p.decryptPII(*field)
+		if err != nil {
+			return models.Merchant{}, err
+		}
 	}
 	return merchant, err
 }
@@ -544,7 +709,7 @@ func (p *Postgres) GetOrCreateSandboxWorkspace(
 		return models.Merchant{}, err
 	}
 
-	merchant, err := scanBusinessMerchant(tx.QueryRowContext(ctx,
+	merchant, err := p.scanBusinessMerchant(tx.QueryRowContext(ctx,
 		`SELECT `+businessMerchantColumns+` FROM merchants WHERE user_id = $1 FOR UPDATE`, userID,
 	))
 	if err == nil {
@@ -559,12 +724,16 @@ func (p *Postgres) GetOrCreateSandboxWorkspace(
 	if publicKey == "" || encryptedSecretKey == "" || webhookSecret == "" {
 		return models.Merchant{}, errors.New("sandbox credential material is required")
 	}
-	merchant, err = scanBusinessMerchant(tx.QueryRowContext(ctx, `
+	encryptedEmail, err := p.encryptPII(email)
+	if err != nil {
+		return models.Merchant{}, err
+	}
+	merchant, err = p.scanBusinessMerchant(tx.QueryRowContext(ctx, `
 INSERT INTO merchants (
     user_id, business_name, business_email, public_key, encrypted_secret_key,
     webhook_secret, status, kyc_status
 ) VALUES ($1, 'Sandbox Workspace', $2, $3, $4, $5, 'SANDBOX', 'NONE')
-RETURNING `+businessMerchantColumns, userID, email, publicKey, encryptedSecretKey, webhookSecret))
+RETURNING `+businessMerchantColumns, userID, encryptedEmail, publicKey, encryptedSecretKey, webhookSecret))
 	if err != nil {
 		return models.Merchant{}, err
 	}
@@ -588,7 +757,7 @@ func (p *Postgres) RegisterBusiness(
 		return models.Merchant{}, false, err
 	}
 
-	merchant, err := scanBusinessMerchant(tx.QueryRowContext(ctx,
+	merchant, err := p.scanBusinessMerchant(tx.QueryRowContext(ctx,
 		`SELECT `+businessMerchantColumns+` FROM merchants WHERE user_id = $1 FOR UPDATE`, userID,
 	))
 	create := errors.Is(err, ErrNotFound)
@@ -601,9 +770,29 @@ func (p *Postgres) RegisterBusiness(
 	if input.PublicKey == "" || input.EncryptedSecretKey == "" || input.WebhookSecret == "" {
 		return models.Merchant{}, false, errors.New("production credential material is required")
 	}
+	encryptedBusinessName, err := p.encryptPII(input.BusinessName)
+	if err != nil {
+		return models.Merchant{}, false, err
+	}
+	encryptedBusinessEmail, err := p.encryptPII(input.BusinessEmail)
+	if err != nil {
+		return models.Merchant{}, false, err
+	}
+	encryptedSettlementPhone, err := p.encryptPII(input.SettlementPhone)
+	if err != nil {
+		return models.Merchant{}, false, err
+	}
+	encryptedSettlementBankName, err := p.encryptPII(input.SettlementBankName)
+	if err != nil {
+		return models.Merchant{}, false, err
+	}
+	encryptedSettlementBankAccount, err := p.encryptPII(input.SettlementBankAccount)
+	if err != nil {
+		return models.Merchant{}, false, err
+	}
 
 	if create {
-		merchant, err = scanBusinessMerchant(tx.QueryRowContext(ctx, `
+		merchant, err = p.scanBusinessMerchant(tx.QueryRowContext(ctx, `
 INSERT INTO merchants (
     user_id, business_name, business_email, webhook_url, webhook_secret,
     public_key, encrypted_secret_key, status, kyc_status,
@@ -611,16 +800,16 @@ INSERT INTO merchants (
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', 'PENDING',
           NULLIF($8, ''), NULLIF($9, ''), NULLIF($10, ''))
 RETURNING `+businessMerchantColumns,
-			userID, input.BusinessName, input.BusinessEmail, input.WebhookURL, input.WebhookSecret,
-			input.PublicKey, input.EncryptedSecretKey, input.SettlementPhone,
-			input.SettlementBankName, input.SettlementBankAccount,
+			userID, encryptedBusinessName, encryptedBusinessEmail, input.WebhookURL, input.WebhookSecret,
+			input.PublicKey, input.EncryptedSecretKey,
+			encryptedSettlementPhone, encryptedSettlementBankName, encryptedSettlementBankAccount,
 		))
 		if err != nil {
 			return models.Merchant{}, false, err
 		}
 	} else {
 		rotateSecrets := strings.HasPrefix(merchant.PublicKey, "npy_test_pk_")
-		merchant, err = scanBusinessMerchant(tx.QueryRowContext(ctx, `
+		merchant, err = p.scanBusinessMerchant(tx.QueryRowContext(ctx, `
 UPDATE merchants SET
     business_name = $1,
     business_email = $2,
@@ -635,9 +824,9 @@ UPDATE merchants SET
     settlement_bank_account = COALESCE(NULLIF($10, ''), settlement_bank_account)
 WHERE user_id = $11
 RETURNING `+businessMerchantColumns,
-			input.BusinessName, input.BusinessEmail, input.WebhookURL, rotateSecrets,
+			encryptedBusinessName, encryptedBusinessEmail, input.WebhookURL, rotateSecrets,
 			input.WebhookSecret, input.PublicKey, input.EncryptedSecretKey,
-			input.SettlementPhone, input.SettlementBankName, input.SettlementBankAccount,
+			encryptedSettlementPhone, encryptedSettlementBankName, encryptedSettlementBankAccount,
 			userID,
 		))
 		if err != nil {
@@ -744,6 +933,21 @@ WHERE id = $1`, userID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
+INSERT INTO issued_account_numbers (account_number, user_id)
+VALUES ($1, $2)`, candidate, userID); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				if _, rollbackErr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT kyc_account_number`); rollbackErr != nil {
+					return rollbackErr
+				}
+				if _, releaseErr := tx.ExecContext(ctx, `RELEASE SAVEPOINT kyc_account_number`); releaseErr != nil {
+					return releaseErr
+				}
+				continue
+			}
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
 UPDATE users
 SET account_number = $1,
     kyc_status = 'VERIFIED',
@@ -771,7 +975,6 @@ WHERE id = $2`, candidate, userID); err != nil {
 }
 
 func newAccountNumber() (string, error) {
-	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	var entropy [8]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
 		return "", fmt.Errorf("generate account number: %w", err)
@@ -779,43 +982,67 @@ func newAccountNumber() (string, error) {
 	accountNumber := make([]byte, 11)
 	copy(accountNumber, "NPY")
 	for index, value := range entropy {
-		accountNumber[index+3] = alphabet[value&31]
+		accountNumber[index+3] = nylePayAccountNumberAlphabet[value&31]
 	}
 	return string(accountNumber), nil
 }
 
+const nylePayAccountNumberAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+func IsNylePayAccountNumber(accountNumber string) bool {
+	if len(accountNumber) != 11 || !strings.HasPrefix(accountNumber, "NPY") {
+		return false
+	}
+	for _, character := range accountNumber[3:] {
+		if !strings.ContainsRune(nylePayAccountNumberAlphabet, character) {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Postgres) UserByEmail(ctx context.Context, email string) (models.User, error) {
-	return scanUser(p.db.QueryRowContext(ctx, `
+	lookupHash, err := p.piiLookupHash("email", email)
+	if err != nil {
+		return models.User{}, err
+	}
+	return p.scanUser(p.db.QueryRowContext(ctx, `
 SELECT `+userColumns+`
-FROM users WHERE email = $1`, email))
+FROM users WHERE email_lookup_hash = $1`, lookupHash))
 }
 
 func (p *Postgres) UserByID(ctx context.Context, id int64) (models.User, error) {
-	return scanUser(p.db.QueryRowContext(ctx, `
+	return p.scanUser(p.db.QueryRowContext(ctx, `
 SELECT `+userColumns+`
 FROM users WHERE id = $1`, id))
 }
 
 func (p *Postgres) UserByIdentifier(ctx context.Context, identifier string) (models.User, error) {
 	identifier = strings.TrimSpace(identifier)
-	queries := []string{
-		`SELECT ` + userColumns + ` FROM users WHERE LOWER(email) = LOWER($1)`,
-		`SELECT ` + userColumns + ` FROM users WHERE account_number = $1`,
-		`SELECT ` + userColumns + ` FROM users WHERE mpesa_number = $1`,
-	}
-	for _, query := range queries {
-		user, err := scanUser(p.db.QueryRowContext(ctx, query, identifier))
-		if err == nil {
-			return user, nil
+	var query string
+	var argument any
+	switch {
+	case IsNylePayAccountNumber(strings.ToUpper(identifier)):
+		query = `SELECT ` + userColumns + ` FROM users WHERE UPPER(account_number) = $1`
+	case strings.Contains(identifier, "@"):
+		query = `SELECT ` + userColumns + ` FROM users WHERE email_lookup_hash = $1 AND email_verified = TRUE`
+		var err error
+		argument, err = p.piiLookupHash("email", identifier)
+		if err != nil {
+			return models.User{}, err
 		}
-		if !errors.Is(err, ErrNotFound) {
+	default:
+		query = `SELECT ` + userColumns + ` FROM users WHERE mpesa_lookup_hash = $1 AND mpesa_verified = TRUE`
+		var err error
+		argument, err = p.piiLookupHash("mpesa", identifier)
+		if err != nil {
 			return models.User{}, err
 		}
 	}
-	if id, parseErr := strconv.ParseInt(identifier, 10, 64); parseErr == nil && id > 0 {
-		return p.UserByID(ctx, id)
+	if argument == nil {
+		argument = strings.ToUpper(identifier)
 	}
-	return models.User{}, ErrNotFound
+	return p.scanUser(p.db.QueryRowContext(ctx, query, argument))
 }
 
 func (p *Postgres) UpdateMpesaNumber(ctx context.Context, userID int64, number string) (models.User, error) {
@@ -825,17 +1052,25 @@ func (p *Postgres) UpdateMpesaNumber(ctx context.Context, userID int64, number s
 	}
 	defer tx.Rollback()
 	var exists bool
+	lookupHash, err := p.piiLookupHash("mpesa", number)
+	if err != nil {
+		return models.User{}, err
+	}
 	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM users WHERE mpesa_number = $1 AND id <> $2)`,
-		number, userID).Scan(&exists); err != nil {
+		`SELECT EXISTS(SELECT 1 FROM users WHERE mpesa_lookup_hash = $1 AND id <> $2)`,
+		lookupHash, userID).Scan(&exists); err != nil {
 		return models.User{}, err
 	}
 	if exists {
 		return models.User{}, ErrDuplicatePhone
 	}
-	user, err := scanUser(tx.QueryRowContext(ctx,
-		`UPDATE users SET mpesa_number = $1, mpesa_verified = FALSE WHERE id = $2 RETURNING `+userColumns,
-		number, userID))
+	encryptedNumber, err := p.encryptPII(number)
+	if err != nil {
+		return models.User{}, err
+	}
+	user, err := p.scanUser(tx.QueryRowContext(ctx,
+		`UPDATE users SET mpesa_number = $1, mpesa_lookup_hash = $2, mpesa_verified = FALSE WHERE id = $3 RETURNING `+userColumns,
+		encryptedNumber, lookupHash, userID))
 	if err != nil {
 		return models.User{}, err
 	}
@@ -846,11 +1081,19 @@ func (p *Postgres) UpdateMpesaNumber(ctx context.Context, userID int64, number s
 }
 
 func (p *Postgres) UpdateBankAccount(ctx context.Context, userID int64, accountNumber, bankName string) (models.User, error) {
-	user, err := scanUser(p.db.QueryRowContext(ctx, `
+	encryptedAccount, err := p.encryptPII(accountNumber)
+	if err != nil {
+		return models.User{}, err
+	}
+	encryptedBankName, err := p.encryptPII(bankName)
+	if err != nil {
+		return models.User{}, err
+	}
+	user, err := p.scanUser(p.db.QueryRowContext(ctx, `
 UPDATE users
 SET bank_account_number = $1, bank_name = $2, bank_verification_status = 'PENDING'
 WHERE id = $3
-RETURNING `+userColumns, accountNumber, bankName, userID))
+RETURNING `+userColumns, encryptedAccount, encryptedBankName, userID))
 	return user, err
 }
 
@@ -858,9 +1101,13 @@ func (p *Postgres) UpdateProfileName(ctx context.Context, userID int64, fullName
 	if fullName == nil {
 		return p.UserByID(ctx, userID)
 	}
-	return scanUser(p.db.QueryRowContext(ctx,
+	encryptedName, err := p.encryptPII(*fullName)
+	if err != nil {
+		return models.User{}, err
+	}
+	return p.scanUser(p.db.QueryRowContext(ctx,
 		`UPDATE users SET full_name = $1 WHERE id = $2 RETURNING `+userColumns,
-		*fullName, userID))
+		encryptedName, userID))
 }
 
 func (p *Postgres) SetAppPIN(ctx context.Context, userID int64, passwordHash string) error {
@@ -913,15 +1160,21 @@ func requireUpdatedRow(result sql.Result) error {
 func (p *Postgres) SearchUsers(ctx context.Context, email, phone string) ([]models.User, error) {
 	var query string
 	var value string
+	var err error
 	switch {
 	case email != "":
-		query, value = `SELECT `+userColumns+` FROM users WHERE email = $1`, email
+		query = `SELECT ` + userColumns + ` FROM users WHERE email_lookup_hash = $1 AND email_verified = TRUE`
+		value, err = p.piiLookupHash("email", email)
 	case phone != "":
-		query, value = `SELECT `+userColumns+` FROM users WHERE mpesa_number = $1`, phone
+		query = `SELECT ` + userColumns + ` FROM users WHERE mpesa_lookup_hash = $1 AND mpesa_verified = TRUE`
+		value, err = p.piiLookupHash("mpesa", phone)
 	default:
 		return []models.User{}, nil
 	}
-	user, err := scanUser(p.db.QueryRowContext(ctx, query, value))
+	if err != nil {
+		return nil, err
+	}
+	user, err := p.scanUser(p.db.QueryRowContext(ctx, query, value))
 	if errors.Is(err, ErrNotFound) {
 		return []models.User{}, nil
 	}
@@ -941,7 +1194,7 @@ const userColumns = `id, COALESCE(full_name, ''), email, password,
     COALESCE(legal_hold_authority, ''), COALESCE(legal_hold_reference, ''),
     COALESCE(legal_hold_reason, ''), legal_hold_until, legal_hold_updated_at`
 
-func scanUser(row *sql.Row) (models.User, error) {
+func (p *Postgres) scanUser(row *sql.Row) (models.User, error) {
 	var user models.User
 	var kycVerifiedAt, lockoutUntil, legalHoldUntil, legalHoldUpdatedAt sql.NullTime
 	err := row.Scan(
@@ -968,6 +1221,15 @@ func scanUser(row *sql.Row) (models.User, error) {
 	if legalHoldUpdatedAt.Valid {
 		user.LegalHoldUpdatedAt = &legalHoldUpdatedAt.Time
 	}
+	for _, field := range []*string{
+		&user.FullName, &user.Email, &user.MpesaNumber, &user.BankAccountNumber,
+		&user.BankName, &user.CryptoAddress,
+	} {
+		*field, err = p.decryptPII(*field)
+		if err != nil {
+			return models.User{}, err
+		}
+	}
 	return user, err
 }
 
@@ -984,8 +1246,29 @@ WHERE id = $1`, userID)
 
 func (p *Postgres) ResetLoginFailures(ctx context.Context, userID int64) error {
 	_, err := p.db.ExecContext(ctx,
-		`UPDATE users SET failed_login_attempts = 0, lockout_until = NULL WHERE id = $1`, userID)
+		`UPDATE users SET failed_login_attempts = 0, lockout_until = NULL, last_activity_at = CURRENT_TIMESTAMP WHERE id = $1`, userID)
 	return err
+}
+
+func (p *Postgres) TouchUserActivity(ctx context.Context, userID int64) error {
+	_, err := p.db.ExecContext(ctx, `
+UPDATE users
+SET last_activity_at = CURRENT_TIMESTAMP
+WHERE id = $1 AND account_status = 'ACTIVE'
+  AND last_activity_at < CURRENT_TIMESTAMP - INTERVAL '1 hour'`, userID)
+	return err
+}
+
+func (p *Postgres) MarkInactiveAccounts(ctx context.Context) (int64, error) {
+	result, err := p.db.ExecContext(ctx, `
+UPDATE users
+SET account_status = 'INACTIVE'
+WHERE account_status = 'ACTIVE'
+  AND last_activity_at < CURRENT_TIMESTAMP - INTERVAL '6 months'`)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 func (p *Postgres) TransactionByID(ctx context.Context, id int64) (models.Transaction, error) {
@@ -1090,9 +1373,19 @@ func (p *Postgres) SettleMpesaCallback(
 			return false, err
 		}
 		if phoneNumber != "" {
+			encryptedPhone, err := p.encryptPII(phoneNumber)
+			if err != nil {
+				return false, err
+			}
+			phoneHash, err := p.piiLookupHash("mpesa", phoneNumber)
+			if err != nil {
+				return false, err
+			}
 			if _, err := tx.ExecContext(ctx, `
-UPDATE users SET mpesa_number = $2
-WHERE id = $1 AND (mpesa_number IS NULL OR mpesa_number = '')`, transaction.UserID, phoneNumber); err != nil {
+UPDATE users
+SET mpesa_number = $2, mpesa_lookup_hash = $3
+WHERE id = $1 AND (mpesa_number IS NULL OR mpesa_number = '')`,
+				transaction.UserID, encryptedPhone, phoneHash); err != nil {
 				return false, err
 			}
 		}

@@ -110,7 +110,7 @@ class BalanceCard extends StatelessWidget {
               Expanded(
                 child: _BalanceMeta(
                   label: 'NylePay account',
-                  value: profile.accountNumber,
+                  value: profile.maskedAccountNumber,
                 ),
               ),
               const SizedBox(width: 12),

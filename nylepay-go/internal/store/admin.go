@@ -24,6 +24,47 @@ type AdminPage[T any] struct {
 	TotalElements int64
 }
 
+func (p *Postgres) RecordAdminAccess(
+	ctx context.Context,
+	actorID int64,
+	method, path, purpose, ipAddress, userAgent string,
+) error {
+	return p.recordPrivilegedAccess(
+		ctx, actorID, "ADMIN_ACCESS", method, path, purpose, ipAddress, userAgent,
+	)
+}
+
+func (p *Postgres) RecordComplianceAccess(
+	ctx context.Context,
+	actorID int64,
+	method, path, purpose, ipAddress, userAgent string,
+) error {
+	return p.recordPrivilegedAccess(
+		ctx, actorID, "COMPLIANCE_ACCESS", method, path, purpose, ipAddress, userAgent,
+	)
+}
+
+func (p *Postgres) recordPrivilegedAccess(
+	ctx context.Context,
+	actorID int64,
+	eventType, method, path, purpose, ipAddress, userAgent string,
+) error {
+	metadata, err := json.Marshal(map[string]string{
+		"method": method, "path": path, "purpose": purpose,
+	})
+	if err != nil {
+		return fmt.Errorf("encode admin access metadata: %w", err)
+	}
+	_, err = p.db.ExecContext(ctx, `
+INSERT INTO audit_logs (user_id, event_type, description, ip_address, user_agent, outcome, metadata)
+VALUES ($1, $2, $3, $4, $5, 'REQUESTED', $6)`,
+		actorID, eventType, path, ipAddress, userAgent, string(metadata))
+	if err != nil {
+		return fmt.Errorf("record admin access: %w", err)
+	}
+	return nil
+}
+
 func (p *Postgres) AdminDashboardMetrics(ctx context.Context) (map[string]any, error) {
 	var totalUsers, totalTransactions, completed, pending, failed int64
 	err := p.db.QueryRowContext(ctx, `
@@ -237,7 +278,7 @@ func (p *Postgres) resolveAdminUser(ctx context.Context, identifierType, identif
 			query, argument = `SELECT `+userColumns+` FROM users WHERE kyc_reference = $1`, value
 		}
 	}
-	return scanUser(p.db.QueryRowContext(ctx, query, argument))
+	return p.scanUser(p.db.QueryRowContext(ctx, query, argument))
 }
 
 func adminPrivacySafeUser(user models.User) map[string]any {
@@ -388,7 +429,7 @@ const adminMerchantColumns = `id, user_id, COALESCE(business_name, ''),
     COALESCE(pending_settlement, 0), COALESCE(settlement_phone, ''),
     COALESCE(settlement_bank_account, ''), COALESCE(settlement_bank_name, ''), created_at`
 
-func scanAdminMerchant(row rowScanner) (models.Merchant, error) {
+func (p *Postgres) scanAdminMerchant(row rowScanner) (models.Merchant, error) {
 	var merchant models.Merchant
 	err := row.Scan(
 		&merchant.ID, &merchant.UserID, &merchant.BusinessName, &merchant.BusinessEmail,
@@ -400,6 +441,18 @@ func scanAdminMerchant(row rowScanner) (models.Merchant, error) {
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.Merchant{}, ErrNotFound
+	}
+	if err != nil {
+		return models.Merchant{}, err
+	}
+	for _, field := range []*string{
+		&merchant.BusinessName, &merchant.BusinessEmail, &merchant.SettlementPhone,
+		&merchant.SettlementBankAccount, &merchant.SettlementBankName,
+	} {
+		*field, err = p.decryptPII(*field)
+		if err != nil {
+			return models.Merchant{}, err
+		}
 	}
 	return merchant, err
 }
@@ -483,7 +536,7 @@ LIMIT $2 OFFSET $3`, status, size, page*size)
 	}
 	content := make([]models.Merchant, 0)
 	for rows.Next() {
-		merchant, scanErr := scanAdminMerchant(rows)
+		merchant, scanErr := p.scanAdminMerchant(rows)
 		if scanErr != nil {
 			rows.Close()
 			return AdminPage[models.Merchant]{}, scanErr
@@ -503,7 +556,7 @@ LIMIT $2 OFFSET $3`, status, size, page*size)
 }
 
 func (p *Postgres) AdminMerchantDetail(ctx context.Context, merchantID int64) (map[string]any, error) {
-	merchant, err := scanAdminMerchant(p.db.QueryRowContext(ctx,
+	merchant, err := p.scanAdminMerchant(p.db.QueryRowContext(ctx,
 		`SELECT `+adminMerchantColumns+` FROM merchants WHERE id = $1`, merchantID))
 	if err != nil {
 		return nil, err
@@ -575,6 +628,16 @@ LIMIT 10`, merchantID)
 		}
 		if expiresAt.Valid {
 			session.ExpiresAt = &expiresAt.Time
+		}
+		session.CustomerEmail, err = p.decryptPII(session.CustomerEmail)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		session.CustomerPhone, err = p.decryptPII(session.CustomerPhone)
+		if err != nil {
+			rows.Close()
+			return nil, err
 		}
 		recentSessions = append(recentSessions, session)
 	}
@@ -661,7 +724,7 @@ func (p *Postgres) AdminUpdateMerchantApproval(
 	if feePercent != nil && feePercent.Sign() > 0 {
 		fee = feePercent.String()
 	}
-	return scanAdminMerchant(p.db.QueryRowContext(ctx, `
+	return p.scanAdminMerchant(p.db.QueryRowContext(ctx, `
 UPDATE merchants
 SET status = CASE WHEN $2 = '' THEN status ELSE $2 END,
     kyc_status = CASE WHEN $3 = '' THEN kyc_status ELSE $3 END,
@@ -690,7 +753,7 @@ func (p *Postgres) AdminApplyLegalHold(
 	default:
 		return models.User{}, fmt.Errorf("unsupported legal hold action %q", action)
 	}
-	return scanUser(p.db.QueryRowContext(ctx, `
+	return p.scanUser(p.db.QueryRowContext(ctx, `
 UPDATE users
 SET account_status = $2,
     legal_hold_authority = $3,
@@ -752,11 +815,11 @@ func (p *Postgres) AdminEraseUser(
 		return nil, err
 	}
 	defer tx.Rollback()
-	user, err := resolveAdminUserTx(ctx, tx, identifierType, identifier)
+	user, err := p.resolveAdminUserTx(ctx, tx, identifierType, identifier)
 	if err != nil {
 		return nil, err
 	}
-	user, err = scanUser(tx.QueryRowContext(ctx,
+	user, err = p.scanUser(tx.QueryRowContext(ctx,
 		`SELECT `+userColumns+` FROM users WHERE id = $1 FOR UPDATE`, user.ID))
 	if err != nil {
 		return nil, err
@@ -766,8 +829,8 @@ func (p *Postgres) AdminEraseUser(
 UPDATE merchants
 SET status = 'SUSPENDED',
     kyc_status = 'REJECTED',
-    business_name = 'GDPR erased merchant ' || id::text,
-    business_email = 'erased-merchant-' || id::text || '@nylepay.invalid',
+    business_name = NULL,
+    business_email = NULL,
     webhook_url = NULL,
     webhook_secret = NULL,
     public_key = NULL,
@@ -779,17 +842,40 @@ SET status = 'SUSPENDED',
 WHERE user_id = $1`, userID); err != nil {
 		return nil, err
 	}
+	if user.AccountNumber != "" {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE issued_account_numbers
+SET retired_at = COALESCE(retired_at, CURRENT_TIMESTAMP)
+WHERE account_number = $1`, user.AccountNumber); err != nil {
+			return nil, err
+		}
+	}
 	userEmail := fmt.Sprintf("erased-user-%d-%s@nylepay.invalid", userID, randomSuffix)
+	erasedName := fmt.Sprintf("GDPR erased user %d", userID)
+	encryptedName, err := p.encryptPII(erasedName)
+	if err != nil {
+		return nil, err
+	}
+	encryptedEmail, err := p.encryptPII(userEmail)
+	if err != nil {
+		return nil, err
+	}
+	emailHash, err := p.piiLookupHash("email", userEmail)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE users
 SET full_name = $2,
     email = $3,
+    email_lookup_hash = $7,
     password = $4,
     email_verified = FALSE,
     email_verification_token = NULL,
     email_verification_expires_at = NULL,
     account_number = NULL,
     mpesa_number = NULL,
+    mpesa_lookup_hash = NULL,
     mpesa_verified = FALSE,
     bank_account_number = NULL,
     bank_name = NULL,
@@ -813,11 +899,14 @@ SET full_name = $2,
     legal_hold_until = NULL,
     legal_hold_updated_at = CURRENT_TIMESTAMP
 WHERE id = $1`,
-		userID, fmt.Sprintf("GDPR erased user %d", userID), userEmail, string(passwordHash),
-		requestReference, reason); err != nil {
+		userID, encryptedName, encryptedEmail, string(passwordHash),
+		requestReference, reason, emailHash); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM crypto_wallets WHERE user_id = $1`, userID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_bank_details WHERE user_id = $1`, userID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM auth_challenges WHERE user_id = $1`, userID); err != nil {
@@ -833,7 +922,11 @@ WHERE id = $1`,
 	}, nil
 }
 
-func resolveAdminUserTx(ctx context.Context, tx *sql.Tx, identifierType, identifier string) (models.User, error) {
+func (p *Postgres) resolveAdminUserTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	identifierType, identifier string,
+) (models.User, error) {
 	value := strings.TrimSpace(identifier)
 	if value == "" {
 		return models.User{}, errors.New("identifier is required")
@@ -861,7 +954,7 @@ func resolveAdminUserTx(ctx context.Context, tx *sql.Tx, identifierType, identif
 			query, argument = `SELECT `+userColumns+` FROM users WHERE kyc_reference = $1`, value
 		}
 	}
-	return scanUser(tx.QueryRowContext(ctx, query, argument))
+	return p.scanUser(tx.QueryRowContext(ctx, query, argument))
 }
 
 func (p *Postgres) AdminUpdateTransactionStatus(ctx context.Context, transactionID int64, status, _ string) error {

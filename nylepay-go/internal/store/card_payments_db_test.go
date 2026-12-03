@@ -14,7 +14,7 @@ func TestCardDepositCreatesPendingProviderTransaction(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	defer db.Close()
 
-	transaction, err := NewPostgres(db).CreatePendingCardDeposit(context.Background(), CardPaymentIntent{
+	transaction, err := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long").CreatePendingCardDeposit(context.Background(), CardPaymentIntent{
 		UserID: 7, Provider: "PAYSTACK", Amount: decimal.RequireFromString("25.50"),
 		Currency: "KES", ExternalID: "NPY-PS-123",
 	})
@@ -38,7 +38,7 @@ func TestPaystackPaymentSuccessCreditsWalletExactlyOnce(t *testing.T) {
 	db := sql.OpenDB(localPaymentConnector{script: script})
 	db.SetMaxOpenConns(1)
 	defer db.Close()
-	postgres := NewPostgres(db)
+	postgres := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long")
 
 	processed, err := postgres.ProcessPaystackPaymentSuccess(
 		context.Background(), "NPY-PS-456", decimal.RequireFromString("25.5"),
@@ -71,7 +71,7 @@ func TestStripePaymentSuccessUsesWebhookCurrencyAndMinorUnits(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	defer db.Close()
 
-	processed, err := NewPostgres(db).ProcessStripePaymentSuccess(
+	processed, err := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long").ProcessStripePaymentSuccess(
 		context.Background(), "pi_789", 1299, "usd",
 	)
 	if err != nil || !processed {

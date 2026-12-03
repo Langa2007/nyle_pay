@@ -57,6 +57,10 @@ WHERE user_id = $1 AND chain = $2`, userID, strings.ToUpper(strings.TrimSpace(ch
 	if errors.Is(err, sql.ErrNoRows) {
 		return CryptoWalletRecord{}, ErrNotFound
 	}
+	if err != nil {
+		return CryptoWalletRecord{}, err
+	}
+	wallet.Address, err = p.decryptPII(wallet.Address)
 	return wallet, err
 }
 
@@ -92,10 +96,14 @@ func (p *Postgres) ProcessOnChainDeposit(
 	defer tx.Rollback()
 
 	var userID int64
+	addressHash, err := p.piiLookupHash("crypto_address", input.Address)
+	if err != nil {
+		return models.Transaction{}, false, err
+	}
 	err = tx.QueryRowContext(ctx, `
 SELECT user_id FROM crypto_wallets
-WHERE chain = $1 AND LOWER(address) = LOWER($2)
-ORDER BY id LIMIT 1`, input.Chain, input.Address).Scan(&userID)
+WHERE chain = $1 AND address_lookup_hash = $2
+ORDER BY id LIMIT 1`, input.Chain, addressHash).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.Transaction{}, false, nil
 	}

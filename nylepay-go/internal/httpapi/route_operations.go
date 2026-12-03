@@ -100,9 +100,22 @@ func (s *Server) routeExecute(w http.ResponseWriter, r *http.Request) {
 			}))
 			return
 		}
-		identifier := strings.TrimSpace(normalized.Destination["accountNumber"])
+		identifier := strings.TrimSpace(normalized.Destination["recipientIdentifier"])
+		accountNumber := strings.TrimSpace(normalized.Destination["accountNumber"])
+		if identifier != "" && accountNumber != "" {
+			writeError(w, http.StatusBadRequest, "provide only one recipient identifier")
+			return
+		}
 		if identifier == "" {
-			writeError(w, http.StatusBadRequest, "destination.accountNumber is required for this route")
+			identifier = accountNumber
+		}
+		if identifier == "" {
+			writeError(w, http.StatusBadRequest, "destination.recipientIdentifier is required for this route")
+			return
+		}
+		identifier, err := recipientIdentifierForTransfer(identifier, normalized.SourceAsset, normalized.Amount)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		recipients, recipientStoreOK := s.backend.(routeRecipientBackend)

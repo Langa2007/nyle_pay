@@ -15,7 +15,7 @@ Each user is assigned a unique **NylePay Account Number** upon successful regist
 ### Privacy of Identifiers
 - **Masking**: In the UI and public receipts, the account number is partially masked (e.g., `NPYAZJ*****`).
 - **Internal Only**: The full account number is never shared with third parties (merchants, aggregators) unless explicitly authorized by the user for a specific settlement.
-- **Phone Number Privacy**: Per Kenyan regulations, we do not expose a user's M-Pesa or mobile number to other users. Internal P2P transfers are conducted via the `NylePay Account Number` or a verified `Alias/Username`.
+- **Phone Number Privacy**: A user's M-Pesa or mobile number is not exposed in recipient search results. Internal KSH transfers may use a verified email address or phone number for transfers up to KES 10,000; higher-risk transfers require the full NylePay account number. Recipient previews remain limited and mask the account number.
 
 ## 2. No-Recycling Policy (Kenyan Law Compliance)
 
@@ -32,18 +32,21 @@ In accordance with the **Kenyan Data Protection Act (2019)** and CBK guidelines,
 NylePay provides a secure framework for the transfer of funds in the event of a user's demise, following Kenyan succession laws.
 
 ### Next of Kin (NoK)
-Users are encouraged to nominate a **Next of Kin** during the KYC process.
+Users can record a **Next of Kin** through the account API. The details are encrypted at rest and retrievable only by that account owner through the current API. Compliance retrieval and independent nominee verification are not implemented. Recording a nominee does not itself grant access to the account.
 
 ### The Claim Process
-1. **Notification**: A legal representative or NoK must notify NylePay of the user's death with a certified **Death Certificate**.
-2. **Verification**: NylePay verifies the document with the relevant authorities.
+1. **Claim**: A claimant with a signed-in, email-verified account submits the deceased user's NylePay account number, relationship, evidence references, and a payout destination.
+2. **Verification**: A compliance officer reviews the death certificate and succession documents and records separate verification decisions. The references submitted in the app are not themselves proof; authoritative verification must be completed by staff.
 3. **Succession Documents**: In line with the *Law of Succession Act (Cap 160)*, the claimant must provide:
    - Letters of Administration (if intestate) OR
    - Grant of Probate (if there was a will).
-4. **Fund Transfer**: Once verified, the funds are moved to the claimant's verified bank account or NylePay wallet.
-5. **Account Retirement**: After the balance is cleared, the original account is permanently retired (not recycled).
+4. **Account Hold**: Approval places the deceased user's account on hold. Existing legal holds prevent approval or settlement.
+5. **Manual Payout**: NylePay does not initiate a payout automatically. An authorized operator must complete the payout to the claimant's previously verified bank account or the claimant's own NylePay wallet through the approved operational process, then record the payout reference. The account cannot be closed while any wallet balance remains.
+6. **Account Retirement**: After the balance is cleared and the manual payout reference is recorded, the original account number is permanently retired and never recycled.
+
+**Operational limitation:** The Go service currently supports claim intake, compliance review, account holds, verified-destination checks, payout-reference recording, and retirement. It does not upload documents, verify them with authorities, or initiate/record the actual wallet-to-wallet or bank ledger movement. Those manual payout controls must be completed and evidenced outside the service before settlement; the service rejects settlement while balances remain.
 
 ## 4. Security Measures
-- **Encryption**: All PII (Personally Identifiable Information) is encrypted at rest using AES-256.
-- **Access Control**: Only authorized compliance officers can view full user details, and every access is logged in an immutable **Audit Trail**.
-- **Data Residency**: All user data is stored in compliance with local data residency requirements where applicable.
+- **Encryption**: Covered profile, bank, crypto-address, merchant, checkout-contact, next-of-kin, and succession fields are encrypted at rest using application-level AES-GCM. Email, phone, and other supported lookups use keyed hashes. Transaction metadata and some provider payloads may still contain unencrypted PII, so the broader promise that *all* PII is encrypted is not yet fully enforced. The encryption key must remain stable and backed up; key rotation is not currently implemented.
+- **Access Control**: Succession claim details and actions require the dedicated `COMPLIANCE` role. Authorized compliance requests are written to the append-only audit log before the request is served; the request fails closed if audit logging is unavailable. The database trigger prevents ordinary application updates/deletes, but database owners and superusers remain outside that protection. Compliance-role assignment must be performed through a trusted operator process.
+- **Data Residency**: This application does not enforce a particular hosting region. The deployment owner must select and verify an appropriate region and provider configuration before making a residency commitment.

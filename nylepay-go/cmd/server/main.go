@@ -35,6 +35,9 @@ func main() {
 	if len([]byte(cfg.JWTSecret)) < 32 {
 		log.Fatal("JWT_SECRET must be at least 32 bytes")
 	}
+	if len([]byte(cfg.EncryptionSecretKey)) < 32 {
+		log.Fatal("SECURITY_ENCRYPTION_KEY is required and must be at least 32 bytes")
+	}
 	if cfg.DatabaseURL == "" {
 		log.Fatal("SPRING_DATASOURCE_URL is required")
 	}
@@ -57,10 +60,36 @@ func main() {
 	if err != nil {
 		log.Fatalf("invalid fee configuration: %v", err)
 	}
-	repository := store.NewPostgres(db, feeRates)
+	repository := store.NewPostgres(db, cfg.EncryptionSecretKey, feeRates)
 	if err := repository.EnsureSchema(ctx); err != nil {
 		log.Fatalf("ensure database schema: %v", err)
 	}
+	if err := repository.EncryptExistingUserPII(ctx); err != nil {
+		log.Fatalf("encrypt existing user data: %v", err)
+	}
+	inactiveCount, err := repository.MarkInactiveAccounts(ctx)
+	if err != nil {
+		log.Fatalf("mark inactive accounts: %v", err)
+	}
+	if inactiveCount > 0 {
+		log.Printf("marked %d account(s) inactive after six months without activity", inactiveCount)
+	}
+	go func() {
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			sweepCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			count, err := repository.MarkInactiveAccounts(sweepCtx)
+			cancel()
+			if err != nil {
+				log.Printf("mark inactive accounts: %v", err)
+				continue
+			}
+			if count > 0 {
+				log.Printf("marked %d account(s) inactive after six months without activity", count)
+			}
+		}
+	}()
 
 	mpesaClient := mpesa.NewClient(cfg.Mpesa, nil, "")
 	emailSender := email.NewResendClient(cfg.Providers.Resend, nil)

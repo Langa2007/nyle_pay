@@ -47,7 +47,7 @@ class AppSidebar extends StatelessWidget {
                           style: const TextStyle(fontWeight: FontWeight.w800),
                         ),
                         Text(
-                          profile.accountNumber,
+                          profile.maskedAccountNumber,
                           style: const TextStyle(
                             color: NyleColors.slate,
                             fontSize: 12,

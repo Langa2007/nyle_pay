@@ -46,6 +46,22 @@ func (p *Postgres) SaveVerifiedBankDetail(ctx context.Context, userID int64, ban
 	if userID <= 0 || bankCode == "" || accountNumber == "" || accountName == "" {
 		return BankDetail{}, errors.New("verified bank details are required")
 	}
+	accountHash, err := p.piiLookupHash("bank_account", accountNumber)
+	if err != nil {
+		return BankDetail{}, err
+	}
+	encryptedBankName, err := p.encryptPII(bankName)
+	if err != nil {
+		return BankDetail{}, err
+	}
+	encryptedAccount, err := p.encryptPII(accountNumber)
+	if err != nil {
+		return BankDetail{}, err
+	}
+	encryptedAccountName, err := p.encryptPII(accountName)
+	if err != nil {
+		return BankDetail{}, err
+	}
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return BankDetail{}, err
@@ -54,13 +70,15 @@ func (p *Postgres) SaveVerifiedBankDetail(ctx context.Context, userID int64, ban
 
 	var detail BankDetail
 	err = tx.QueryRowContext(ctx, `
-INSERT INTO user_bank_details (user_id, bank_name, bank_code, account_number, account_name)
-VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (user_id, bank_code, account_number)
+INSERT INTO user_bank_details (
+    user_id, bank_name, bank_code, account_number, account_lookup_hash, account_name
+)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (user_id, bank_code, account_lookup_hash)
 DO UPDATE SET bank_name = EXCLUDED.bank_name, account_name = EXCLUDED.account_name,
     verification_status = 'VERIFIED', verified_at = CURRENT_TIMESTAMP
 RETURNING id, user_id, bank_name, bank_code, account_number, account_name, verified_at`,
-		userID, bankName, bankCode, accountNumber, accountName).Scan(
+		userID, encryptedBankName, bankCode, encryptedAccount, accountHash, encryptedAccountName).Scan(
 		&detail.ID, &detail.UserID, &detail.BankName, &detail.BankCode,
 		&detail.AccountNumber, &detail.AccountName, &detail.VerifiedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -69,9 +87,21 @@ RETURNING id, user_id, bank_name, bank_code, account_number, account_name, verif
 	if err != nil {
 		return BankDetail{}, err
 	}
+	detail.BankName, err = p.decryptPII(detail.BankName)
+	if err != nil {
+		return BankDetail{}, err
+	}
+	detail.AccountNumber, err = p.decryptPII(detail.AccountNumber)
+	if err != nil {
+		return BankDetail{}, err
+	}
+	detail.AccountName, err = p.decryptPII(detail.AccountName)
+	if err != nil {
+		return BankDetail{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE users SET bank_account_number = $1, bank_name = $2, bank_verification_status = 'VERIFIED'
-WHERE id = $3`, accountNumber, bankName, userID); err != nil {
+WHERE id = $3`, encryptedAccount, encryptedBankName, userID); err != nil {
 		return BankDetail{}, err
 	}
 	if err := tx.Commit(); err != nil {

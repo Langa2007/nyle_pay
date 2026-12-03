@@ -1,22 +1,28 @@
 package store
 
 import (
-	"strings"
 	"testing"
 )
 
 func TestNewAccountNumberUsesNylePayFormat(t *testing.T) {
-	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	accountNumber, err := newAccountNumber()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(accountNumber) != 11 || !strings.HasPrefix(accountNumber, "NPY") {
+	if !IsNylePayAccountNumber(accountNumber) {
 		t.Fatalf("account number %q has an invalid format", accountNumber)
 	}
-	for _, character := range accountNumber[3:] {
-		if !strings.ContainsRune(alphabet, character) {
-			t.Fatalf("account number %q contains unsupported character %q", accountNumber, character)
+}
+
+func TestIsNylePayAccountNumberRejectsInvalidFormats(t *testing.T) {
+	for _, invalid := range []string{
+		"NPY00000042",
+		"NPYAZJ7892",
+		"NPYAZJ7892!",
+		"npyAZJ78923",
+	} {
+		if IsNylePayAccountNumber(invalid) {
+			t.Errorf("IsNylePayAccountNumber(%q) = true, want false", invalid)
 		}
 	}
 }

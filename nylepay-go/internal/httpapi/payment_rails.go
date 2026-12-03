@@ -320,7 +320,12 @@ func (s *Server) paymentTransfer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Recipient, currency, and a positive amount are required")
 		return
 	}
-	recipient, err := s.paymentRecipient(r, strings.TrimSpace(request.ToIdentifier))
+	identifier, err := recipientIdentifierForTransfer(request.ToIdentifier, request.Currency, request.Amount)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	recipient, err := s.paymentRecipient(r, identifier)
 	if err != nil {
 		writeFinancialError(w, err)
 		return
@@ -355,17 +360,18 @@ func (s *Server) paymentRecipient(r *http.Request, identifier string) (models.Us
 		}
 		return models.User{}, store.ErrNotFound
 	}
-	if id, err := strconv.ParseInt(identifier, 10, 64); err == nil && id > 0 {
-		return s.backend.UserByID(r.Context(), id)
-	}
 	if address, err := mail.ParseAddress(identifier); err == nil && address.Address == identifier {
-		return s.backend.UserByEmail(r.Context(), strings.ToLower(address.Address))
+		user, err := s.backend.UserByEmail(r.Context(), strings.ToLower(address.Address))
+		if err != nil || !user.EmailVerified {
+			return models.User{}, store.ErrNotFound
+		}
+		return user, nil
 	}
 	users, err := s.backend.SearchUsers(r.Context(), "", identifier)
 	if err != nil {
 		return models.User{}, err
 	}
-	if len(users) == 0 {
+	if len(users) == 0 || !users[0].MpesaVerified {
 		return models.User{}, store.ErrNotFound
 	}
 	return users[0], nil

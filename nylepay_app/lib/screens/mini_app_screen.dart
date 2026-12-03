@@ -2473,7 +2473,7 @@ class _NyleAccountSource extends StatelessWidget {
     final accountNumber = profile?.accountNumber.trim() ?? '';
     final displayValue = accountNumber.isEmpty
         ? 'Official account pending KYC'
-        : accountNumber;
+        : profile?.maskedAccountNumber ?? '';
 
     return Container(
       width: double.infinity,

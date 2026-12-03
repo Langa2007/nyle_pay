@@ -122,7 +122,7 @@ func TestCreatePendingBankDepositPersistsNormalizedIntent(t *testing.T) {
 			db := sql.OpenDB(bankDepositConnector{script: script})
 			defer db.Close()
 
-			transaction, err := NewPostgres(db).CreatePendingBankDeposit(context.Background(), BankDepositIntent{
+			transaction, err := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long").CreatePendingBankDeposit(context.Background(), BankDepositIntent{
 				UserID:             7,
 				Amount:             decimal.RequireFromString("125.50"),
 				Currency:           "kes",

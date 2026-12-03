@@ -316,6 +316,9 @@ func (f *fakeBackend) RecordAppPINUnlock(context.Context, int64) error {
 
 func (f *fakeBackend) RecordLoginFailure(context.Context, int64) error { return nil }
 func (f *fakeBackend) ResetLoginFailures(context.Context, int64) error { return nil }
+func (f *fakeBackend) RecordAdminAccess(context.Context, int64, string, string, string, string, string) error {
+	return nil
+}
 
 func (f *fakeBackend) CreateAuthChallenge(
 	_ context.Context, userID int64, purpose, tokenHash string,
@@ -684,6 +687,32 @@ func TestAuthenticatedUserRoutesAreScopedToTokenSubject(t *testing.T) {
 	}
 }
 
+func TestInactiveAccountCannotUseExistingAccessOrRefreshToken(t *testing.T) {
+	backend := &fakeBackend{user: models.User{
+		ID: 1, Email: "ada@example.com", Role: "USER", AccountStatus: "INACTIVE",
+	}}
+	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
+	token, err := auth.Issue([]byte("test-secret-with-32-bytes-long-enough"), "ada@example.com", "USER", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/api/users/1/balance", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusLocked {
+		t.Fatalf("inactive account access status %d, want %d: %s", response.Code, http.StatusLocked, response.Body)
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/api/auth/refresh-token?refreshToken="+url.QueryEscape(token), nil)
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusLocked {
+		t.Fatalf("inactive account refresh status %d, want %d: %s", response.Code, http.StatusLocked, response.Body)
+	}
+}
+
 func TestTransferParsesExactDecimalAmount(t *testing.T) {
 	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER", AccountStatus: "ACTIVE"}}
 	server := New(backend, "test-secret-with-32-bytes-long-enough", time.Hour)
@@ -729,7 +758,7 @@ func TestCorsAllowsConfiguredWebAndLocalOriginsOnly(t *testing.T) {
 
 func TestMpesaDepositRequiresOwnerAndPersistsAcceptedCheckout(t *testing.T) {
 	const secret = "test-secret-with-32-bytes-long-enough"
-	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER", AccountStatus: "ACTIVE"}}
 	provider := &fakeMpesaProvider{
 		stkResponse: map[string]any{"ResponseCode": "0", "CheckoutRequestID": "ws_CO_123"},
 	}
@@ -1511,7 +1540,9 @@ func TestAppPINIsHashedAndOnlyValidPINUnlocks(t *testing.T) {
 
 func TestRefreshTokenRequiresValidSignatureExpiryAndExistingSubject(t *testing.T) {
 	key := []byte("test-secret-with-32-bytes-long-enough")
-	backend := &fakeBackend{user: models.User{ID: 1, Email: "ada@example.com", Role: "USER"}}
+	backend := &fakeBackend{user: models.User{
+		ID: 1, Email: "ada@example.com", Role: "USER", AccountStatus: "ACTIVE",
+	}}
 	server := New(backend, string(key), time.Hour)
 	refresh, err := auth.Issue(key, backend.user.Email, backend.user.Role, 24*time.Hour)
 	if err != nil {

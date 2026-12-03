@@ -247,7 +247,7 @@ func TestReserveLocalMpesaPaymentDebitsAmountAndFeeAtomically(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	defer db.Close()
 
-	reservation, err := NewPostgres(db).ReserveLocalMpesaPayment(context.Background(), LocalMpesaPaymentIntent{
+	reservation, err := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long").ReserveLocalMpesaPayment(context.Background(), LocalMpesaPaymentIntent{
 		UserID: 1, PaymentType: "PAYBILL", Amount: decimal.NewFromInt(101),
 		Destination: "123456", AccountNumber: "INV-1",
 	})
@@ -320,7 +320,7 @@ func TestReserveLocalMpesaPaymentRejectsLimitAndInsufficientBalance(t *testing.T
 			db := sql.OpenDB(localPaymentConnector{script: script})
 			db.SetMaxOpenConns(1)
 			defer db.Close()
-			_, err := NewPostgres(db).ReserveLocalMpesaPayment(context.Background(), LocalMpesaPaymentIntent{
+			_, err := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long").ReserveLocalMpesaPayment(context.Background(), LocalMpesaPaymentIntent{
 				UserID: 1, PaymentType: "PAYBILL", Amount: decimal.NewFromInt(101),
 				Destination: "123456",
 			})
@@ -365,7 +365,7 @@ func TestSuccessfulLocalMpesaCallbackCompletesWithoutRefund(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	defer db.Close()
 
-	processed, err := NewPostgres(db).ProcessLocalMpesaPaymentCallback(
+	processed, err := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long").ProcessLocalMpesaPaymentCallback(
 		context.Background(), []string{"conv-success"}, false, "0", map[string]any{"ResultCode": "0"},
 	)
 	if err != nil || !processed {
@@ -386,7 +386,7 @@ func TestLocalMpesaInitiationFailureRefundsAmountAndFee(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	defer db.Close()
 
-	if err := NewPostgres(db).FailLocalMpesaPaymentInitiation(
+	if err := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long").FailLocalMpesaPaymentInitiation(
 		context.Background(), script.transactionID, map[string]any{"reason": "provider rejection"},
 	); err != nil {
 		t.Fatal(err)
@@ -406,7 +406,7 @@ func TestFailedLocalSendMoneyCallbackRefundsAmountAndFee(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	defer db.Close()
 
-	processed, err := NewPostgres(db).ProcessLocalMpesaPaymentCallback(
+	processed, err := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long").ProcessLocalMpesaPaymentCallback(
 		context.Background(), []string{"send-1"}, false, "1", map[string]any{"ResultCode": "1"},
 	)
 	if err != nil || !processed {
@@ -449,7 +449,7 @@ func TestFailedLocalMpesaCallbackRefundsOnce(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	defer db.Close()
 
-	processed, err := NewPostgres(db).ProcessLocalMpesaPaymentCallback(
+	processed, err := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long").ProcessLocalMpesaPaymentCallback(
 		context.Background(), []string{"conv-1"}, false, "1", map[string]any{"ResultCode": "1"},
 	)
 	if err != nil || !processed {
@@ -463,7 +463,7 @@ func TestFailedLocalMpesaCallbackRefundsOnce(t *testing.T) {
 	}
 	script.mu.Unlock()
 
-	processed, err = NewPostgres(db).ProcessLocalMpesaPaymentCallback(
+	processed, err = NewPostgres(db, "test-encryption-key-at-least-32-bytes-long").ProcessLocalMpesaPaymentCallback(
 		context.Background(), []string{"conv-1"}, false, "1", map[string]any{"ResultCode": "1"},
 	)
 	if err != nil || processed {

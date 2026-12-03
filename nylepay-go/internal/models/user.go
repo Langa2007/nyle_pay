@@ -5,7 +5,8 @@ package models
 import "time"
 
 // User maps to the "users" table (Java: models.User).
-// Role: "USER" or "ADMIN". AccountStatus: ACTIVE | FROZEN | BLOCKED.
+// Role: USER | ADMIN | COMPLIANCE. AccountStatus workflow values include
+// ACTIVE, INACTIVE, FROZEN, BLOCKED, SUCCESSION_HOLD, and SUCCESSION_SETTLED.
 // KycStatus / BankVerificationStatus: NONE | PENDING | VERIFIED | REJECTED.
 type User struct {
 	ID                         int64      `json:"id" db:"id"`
@@ -15,7 +16,7 @@ type User struct {
 	EmailVerified              bool       `json:"emailVerified" db:"email_verified"`
 	EmailVerificationToken     string     `json:"-" db:"email_verification_token"`
 	EmailVerificationExpiresAt *time.Time `json:"-" db:"email_verification_expires_at"`
-	Role                       string     `json:"role" db:"role"`                    // "USER" | "ADMIN"
+	Role                       string     `json:"role" db:"role"`
 	AccountNumber              string     `json:"accountNumber" db:"account_number"` // NylePay identity, e.g. NPYAZJ78923
 
 	// Financial rails

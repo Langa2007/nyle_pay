@@ -160,12 +160,16 @@ func (p *Postgres) ConfirmBusinessAccess(
 	var expiresAt time.Time
 	var attempts int
 	var verifiedAt sql.NullTime
+	emailHash, err := p.piiLookupHash("email", email)
+	if err != nil {
+		return models.User{}, err
+	}
 	err = tx.QueryRowContext(ctx, `
 SELECT u.id, c.token_hash, c.expires_at, c.attempts, c.verified_at
 FROM users u
 JOIN auth_challenges c ON c.user_id = u.id AND c.purpose = 'BUSINESS_ACCESS'
-WHERE u.email = $1
-FOR UPDATE OF u, c`, email).Scan(&userID, &storedHash, &expiresAt, &attempts, &verifiedAt)
+WHERE u.email_lookup_hash = $1
+FOR UPDATE OF u, c`, emailHash).Scan(&userID, &storedHash, &expiresAt, &attempts, &verifiedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return models.User{}, ErrNotFound
 	}
@@ -194,7 +198,7 @@ FOR UPDATE OF u, c`, email).Scan(&userID, &storedHash, &expiresAt, &attempts, &v
 		}
 		return models.User{}, ErrNotFound
 	}
-	user, err := scanUser(tx.QueryRowContext(ctx, `
+	user, err := p.scanUser(tx.QueryRowContext(ctx, `
 UPDATE users
 SET email_verified = TRUE,
     account_status = CASE WHEN account_status = 'PENDING_EMAIL' THEN 'ACTIVE' ELSE account_status END

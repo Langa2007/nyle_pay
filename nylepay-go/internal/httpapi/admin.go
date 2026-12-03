@@ -45,6 +45,20 @@ func (s *Server) adminOnly(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusForbidden, "Access denied.")
 			return
 		}
+		auditor, ok := s.backend.(interface {
+			RecordAdminAccess(context.Context, int64, string, string, string, string, string) error
+		})
+		if !ok {
+			writeError(w, http.StatusServiceUnavailable, "Administration audit logging is not available")
+			return
+		}
+		if err := auditor.RecordAdminAccess(
+			r.Context(), user.ID, r.Method, r.URL.Path, r.URL.Query().Get("purpose"),
+			r.RemoteAddr, r.UserAgent(),
+		); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "Unable to record administration access")
+			return
+		}
 		next(w, r)
 	}
 }

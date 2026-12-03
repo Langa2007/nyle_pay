@@ -75,7 +75,7 @@ func TestExecuteWalletConversionIsAtomicAndIdempotent(t *testing.T) {
 	}
 	db := sql.OpenDB(routeStoreConnector{script: script})
 	defer db.Close()
-	backend := NewPostgres(db, FeeRates{})
+	backend := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long", FeeRates{})
 	input := WalletRouteInput{
 		UserID: 42, SourceRail: "NYLEPAY_WALLET", DestinationRail: "NYLEPAY_WALLET",
 		SourceAsset: "USDT", DestinationAsset: "ETH",
@@ -131,7 +131,7 @@ func TestExecuteWalletTransferChargesQuotedFeeAndIsIdempotent(t *testing.T) {
 	}
 	db := sql.OpenDB(routeStoreConnector{script: script})
 	defer db.Close()
-	backend := NewPostgres(db, FeeRates{})
+	backend := NewPostgres(db, "test-encryption-key-at-least-32-bytes-long", FeeRates{})
 	input := WalletRouteInput{
 		UserID: 42, RecipientUserID: 77,
 		SourceRail: "NYLEPAY_WALLET", DestinationRail: "NYLEPAY_WALLET",

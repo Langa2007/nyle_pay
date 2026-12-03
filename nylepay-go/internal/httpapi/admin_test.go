@@ -17,6 +17,15 @@ import (
 
 type fakeAdminBackend struct {
 	*fakeBackend
+	adminAccessCalls int
+	adminAccessError error
+}
+
+func (f *fakeAdminBackend) RecordAdminAccess(
+	context.Context, int64, string, string, string, string, string,
+) error {
+	f.adminAccessCalls++
+	return f.adminAccessError
 }
 
 func (f *fakeAdminBackend) AdminDashboardMetrics(context.Context) (map[string]any, error) {
@@ -113,6 +122,9 @@ func TestAdminRoutesRequireDatabaseAdminRole(t *testing.T) {
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("admin route status = %d, want %d", response.Code, http.StatusForbidden)
 	}
+	if backend.adminAccessCalls != 0 {
+		t.Fatal("non-admin request was recorded as authorized admin access")
+	}
 
 	backend.user.Role = "ADMIN"
 	token, err = auth.Issue([]byte(secret), backend.user.Email, "USER", time.Hour)
@@ -125,6 +137,9 @@ func TestAdminRoutesRequireDatabaseAdminRole(t *testing.T) {
 	server.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("database admin with non-admin token claim status = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
+	}
+	if backend.adminAccessCalls != 1 {
+		t.Fatalf("admin access calls = %d, want 1", backend.adminAccessCalls)
 	}
 }
 

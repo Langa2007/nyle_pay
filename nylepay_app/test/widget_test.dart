@@ -4,6 +4,10 @@ import 'package:nylepay_app/main.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test('masks the NylePay account number in display form', () {
+    expect(UserProfile.sample().maskedAccountNumber, 'NPY842*****');
+  });
+
   testWidgets('shows NylePay onboarding', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});

@@ -190,13 +190,13 @@ func TestPaymentTransferAndConversionEnforceAuthenticatedOwner(t *testing.T) {
 
 func TestPaymentTransferResolvesRecipientAndMovesRequestedAmount(t *testing.T) {
 	backend := &fakeBackend{
-		user:        models.User{ID: 1, Email: "ada@example.com", Role: "USER"},
+		user:        models.User{ID: 1, Email: "ada@example.com", EmailVerified: true, Role: "USER"},
 		fromBalance: decimal.NewFromInt(90),
 		toBalance:   decimal.NewFromInt(10),
 	}
 	server, token := paymentRailsTestServer(t, backend)
 	request := httptest.NewRequest(http.MethodPost, "/api/payments/transfer", strings.NewReader(
-		`{"fromUserId":1,"toIdentifier":"1","amount":10,"currency":"ksh","description":"test"}`,
+		`{"fromUserId":1,"toIdentifier":"ada@example.com","amount":10,"currency":"ksh","description":"test"}`,
 	))
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()

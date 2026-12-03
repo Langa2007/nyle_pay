@@ -12,7 +12,7 @@ func TestCheckOutgoingAccountStatus(t *testing.T) {
 		}
 	}
 
-	for _, status := range []string{"FROZEN", "BLOCKED", ""} {
+	for _, status := range []string{"FROZEN", "BLOCKED", "INACTIVE", ""} {
 		if err := checkOutgoingAccountStatus(status); !errors.Is(err, ErrInactiveAccount) {
 			t.Errorf("status %q returned %v, want ErrInactiveAccount", status, err)
 		}

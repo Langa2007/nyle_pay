@@ -304,6 +304,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/business-access/request", s.requestBusinessAccess)
 	mux.HandleFunc("POST /api/auth/business-access/confirm", s.confirmBusinessAccess)
 	mux.HandleFunc("POST /api/auth/verify-mpesa", s.verifyMpesa)
+	mux.HandleFunc("PUT /api/users/{id}/next-of-kin", s.setNextOfKin)
+	mux.HandleFunc("GET /api/users/{id}/next-of-kin", s.getNextOfKin)
+	mux.HandleFunc("POST /api/succession/claims", s.createSuccessionClaim)
+	mux.HandleFunc("GET /api/succession/claims/mine", s.mySuccessionClaims)
 	mux.HandleFunc("POST /api/auth/forgot-password", s.forgotPassword)
 	mux.HandleFunc("POST /api/auth/reset-password", s.resetPassword)
 	mux.HandleFunc("POST /api/auth/otp/request", s.requestOTP)
@@ -393,6 +397,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/users/{userId}/legal-hold", s.adminOnly(s.adminLegalHold))
 	mux.HandleFunc("GET /api/admin/webhooks/failed", s.adminOnly(s.adminFailedWebhooks))
 	mux.HandleFunc("POST /api/admin/webhooks/{id}/retry", s.adminOnly(s.adminRetryWebhook))
+	mux.HandleFunc("GET /api/compliance/succession/claims", s.complianceOnly(s.complianceSuccessionClaims))
+	mux.HandleFunc("POST /api/compliance/succession/claims/{claimId}/review", s.complianceOnly(s.reviewSuccessionClaim))
+	mux.HandleFunc("POST /api/compliance/succession/claims/{claimId}/settle", s.complianceOnly(s.settleSuccessionClaim))
 	mux.HandleFunc("POST /api/merchant/register", s.registerMerchant)
 	mux.HandleFunc("GET /api/merchant/profile", s.merchantProfile)
 	mux.HandleFunc("POST /api/merchant/payment-link", s.createMerchantPaymentLink)
@@ -456,8 +463,37 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "Authentication required.")
 			return
 		}
+		user, err := s.backend.UserByEmail(r.Context(), claims.Subject)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "Authentication required.")
+			return
+		}
+		if err != nil {
+			log.Printf("load authenticated user: %v", err)
+			writeError(w, http.StatusServiceUnavailable, "Unable to verify account status.")
+			return
+		}
+		if user.AccountStatus != "" && !strings.EqualFold(user.AccountStatus, "ACTIVE") {
+			writeError(w, http.StatusLocked, "Account is "+user.AccountStatus+". Please contact NylePay support.")
+			return
+		}
+		if err := s.touchUserActivity(r.Context(), user.ID); err != nil {
+			log.Printf("record account activity for user %d: %v", user.ID, err)
+			writeError(w, http.StatusServiceUnavailable, "Unable to verify account status.")
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), claimsKey, claims)))
 	})
+}
+
+func (s *Server) touchUserActivity(ctx context.Context, userID int64) error {
+	tracker, ok := s.backend.(interface {
+		TouchUserActivity(context.Context, int64) error
+	})
+	if !ok {
+		return nil
+	}
+	return tracker.TouchUserActivity(ctx, userID)
 }
 
 func (s *Server) cors(next http.Handler) http.Handler {
@@ -1246,6 +1282,15 @@ func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Token refresh failed. Please login again.")
 		return
 	}
+	if !strings.EqualFold(user.AccountStatus, "ACTIVE") {
+		writeError(w, http.StatusLocked, "Account is "+user.AccountStatus+". Please contact NylePay support.")
+		return
+	}
+	if err := s.touchUserActivity(r.Context(), user.ID); err != nil {
+		log.Printf("record account activity for user %d: %v", user.ID, err)
+		writeError(w, http.StatusServiceUnavailable, "Unable to verify account status.")
+		return
+	}
 	accessToken, err := auth.Issue(s.jwtSecret, user.Email, user.Role, s.tokenLifetime)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "Token refresh failed. Please login again.")
@@ -1476,18 +1521,37 @@ func (s *Server) searchUsers(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authenticatedUser(w, r); !ok {
 		return
 	}
-	email := r.URL.Query().Get("email")
-	phone := r.URL.Query().Get("phone")
+	email := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("email")))
+	phone := strings.TrimSpace(r.URL.Query().Get("phone"))
+	if email != "" && phone != "" {
+		writeError(w, http.StatusBadRequest, "search by either email or phone, not both")
+		return
+	}
+	if phone != "" {
+		normalized, err := mpesa.NormalizePhoneNumber(phone)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Invalid phone number")
+			return
+		}
+		phone = normalized
+	}
 	users, err := s.backend.SearchUsers(r.Context(), email, phone)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "Search failed. Please try again later.")
 		return
 	}
+	previews := make([]map[string]any, 0, len(users))
+	for _, user := range users {
+		previews = append(previews, map[string]any{
+			"fullName":            user.FullName,
+			"accountNumberMasked": maskNylePayAccountNumber(user.AccountNumber),
+		})
+	}
 	message := "Users found"
-	if len(users) == 0 {
+	if len(previews) == 0 {
 		message = "No users found"
 	}
-	writeJSON(w, http.StatusOK, dto.Ok(message, map[string]any{"users": users}))
+	writeJSON(w, http.StatusOK, dto.Ok(message, map[string]any{"users": previews}))
 }
 
 func (s *Server) balances(w http.ResponseWriter, r *http.Request) {
