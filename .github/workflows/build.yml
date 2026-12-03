@@ -10,21 +10,25 @@ permissions:
 
 jobs:
   backend:
-    name: Build backend
+    name: Test and build Go backend
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          distribution: temurin
-          java-version: '25'
-          cache: maven
+          go-version-file: nylepay-go/go.mod
+          cache-dependency-path: nylepay-go/go.sum
 
-      - name: Build with Maven
-        run: bash ./mvnw -B -ntp -DskipTests package
+      - name: Test backend
+        working-directory: nylepay-go
+        run: go test ./...
+
+      - name: Build backend
+        working-directory: nylepay-go
+        run: go build ./...
 
   frontends:
     name: Build ${{ matrix.app }}
@@ -54,3 +58,28 @@ jobs:
       - name: Build frontend
         working-directory: ${{ matrix.app }}
         run: npm run build
+
+  flutter-app:
+    name: Test and build Flutter app
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+
+      - name: Install dependencies
+        working-directory: nylepay_app
+        run: flutter pub get --enforce-lockfile
+
+      - name: Test app
+        working-directory: nylepay_app
+        run: flutter test
+
+      - name: Build web app
+        working-directory: nylepay_app
+        run: flutter build web --release --dart-define=API_HOST=http://localhost:8080
