@@ -9,8 +9,8 @@
 At the time of this comparison:
 
 - Java registers **110 method-level controller routes** across 20 controllers.
-- Go registers **101 `/api/...` routes** (plus `GET /healthz` and hosted checkout routes).
-- Matching by HTTP method and route pattern, **5 Java routes remain absent from Go**.
+- Go registers **109 `/api/...` routes** (plus `GET /healthz` and hosted checkout routes).
+- Matching by HTTP method and route pattern, **no Java controller routes remain absent from Go**.
 - One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
 - Route matching alone does not establish request/response or business-rule parity for other matching routes.
 
@@ -190,26 +190,21 @@ Linking and aggregated balances use authenticated ownership, Binance/Bybit signe
 
 Exchange swaps reuse the crypto swap reservation, Binance execution, and settlement flow. Live trades remain disabled unless `CRYPTO_LIVE_MODE=true`; the route tests use a simulated provider and submit no live orders.
 
+### Routing and sandbox — ROUTES IMPLEMENTED (5/5; execution remains partial)
+
+| Method | Java route | Go status |
+|---|---|---|
+| POST | `/api/routes/quote` | Done; public quote with live market rates when available and explicit static fallback |
+| POST | `/api/routes/execute` | Done; authenticated wallet transfer and wallet conversion |
+| GET | `/api/routes/capabilities` | Done; public |
+| GET | `/api/routes/{routeId}` | Done; authenticated, scoped to the current user |
+| GET | `/api/sandbox/health` | Done; public and does not claim that provider live modes are enabled |
+
+Route quotes use the configured ExchangeRate-API and CoinGecko sources with a five-minute cache; static rates are explicitly identified as fallbacks. Wallet-to-wallet transfers debit the quoted fee and persist an idempotency reference atomically; wallet currency conversions are also persisted and idempotent. Other source/destination rail combinations remain quote-only and return `ROUTE_NOT_AUTOMATED`; provider-specific orchestration, scheduled FX refresh, and conversion quote/settlement parity are not complete. Tests used local fake providers; no external market or payment provider was contacted during validation.
+
 ## Remaining missing API routes
 
-`{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
-
-### Routing — 4
-
-| Method | Java route |
-|---|---|
-| POST | `/api/routes/quote` |
-| POST | `/api/routes/execute` |
-| GET | `/api/routes/capabilities` |
-| GET | `/api/routes/{routeId}` |
-
-### Sandbox — 1
-
-| Method | Java route |
-|---|---|
-| GET | `/api/sandbox/health` |
-
-**Total remaining absent routes: 5.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
+**Total remaining absent Java controller routes: 0.** This is route registration coverage only. It does not imply full behavioral or service parity.
 
 ## Partial route behavior
 
@@ -217,7 +212,7 @@ Exchange swaps reuse the crypto swap reservation, Binance execution, and settlem
 
 The Go route invokes the M-Pesa withdrawal handler. It does not implement the broader Java payment-controller withdrawal behavior across the other supported methods/rails. Treat this API as **partial**, not as Java-equivalent.
 
-Overlapping method/path matches are only route-level matches. Their behavioral parity (validation, response shape, state changes, provider behavior, and error handling) still needs endpoint-by-endpoint verification before Java can be removed.
+Overlapping method/path matches are only route-level matches. Their behavioral parity (validation, response shape, state changes, provider behavior, and error handling) still needs endpoint-by-endpoint verification before Java can be removed. Routing execution remains limited to internal wallet transfers and conversions; other rail pairs are quote-only in Go.
 
 ## Missing or incomplete service functions
 
@@ -277,7 +272,7 @@ This accounts for all **42 Java service-layer source files**. "Core counterpart"
 | Core services | `MpesaService` | Partial: core M-Pesa deposit/withdrawal and M-Pesa number verification exist; additional Java operations are listed above |
 | Core services | `AuthenticatedUserResolver`, `CustomUserDetailsService`, `JwtService` | Related user lookup/auth/token functions exist in Go handlers/auth; full behavior parity has not been established |
 | Core services | `TransactionService`, `UserService`, `WalletService` | Partial: basic transaction, user, balance, transfer, conversion, reversal-request, callback settlement, and encrypted EVM wallet paths exist; transfer fee/receipt parity and other workflows listed in this report remain missing |
-| `services/routing` | `AirtelMoneyRoutingService`, `ExchangeRoutingService`, `PayPalRoutingService`, `PesaLinkRoutingService`, `RouteExecutionService`, `RouteFeePolicy`, `RouteQuoteService` | No equivalent routing service package |
+| `services/routing` | `AirtelMoneyRoutingService`, `ExchangeRoutingService`, `PayPalRoutingService`, `PesaLinkRoutingService`, `RouteExecutionService`, `RouteFeePolicy`, `RouteQuoteService` | Partial equivalent in `internal/routing`, `internal/httpapi`, and `internal/store`: route quote, capabilities, status, sandbox health, atomic/idempotent wallet transfer and conversion exist; provider-specific route execution remains absent |
 | `services/card` | `CardPaymentService`, `PaystackCardService`, `StripeCardService` | No equivalent card service package |
 | `services/cex` | `BinanceProviderImpl`, `BybitApiClient`, `BybitProviderImpl`, `CexRoutingService`, `ICexProvider` | Partial equivalent in `internal/cex`: Binance/Bybit linked-account verification, balances, sell-to-fiat and external withdrawal are implemented behind `CEX_LIVE_MODE`; CEX-to-M-Pesa routing is intentionally disabled |
 | `services/chain` | `ChainConfig`, `OnChainDepositService`, `OnChainWithdrawalService` | Partial equivalent in `internal/chain`, `internal/httpapi`, and `internal/store`: EVM transaction signing, RPC confirmation checks, deposit accounting, and withdrawal dispatch exist; withdrawal finality reconciliation remains absent |
@@ -318,7 +313,7 @@ The Go schema now includes the email-verification, OTP-secret, and legal-hold fi
 
 ## Java deletion decision
 
-This comparison does **not** support deleting the Java backend yet. The Go backend still lacks 7 Java API routes, has partial generic and CEX-to-M-Pesa withdrawal routes, and is missing major service, persistence, provider, security, and scheduled-job behavior. Crypto/on-chain routes now exist, but on-chain withdrawal finality reconciliation, AML/fraud controls, and audit logging remain gaps. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
+This comparison does **not** support deleting the Java backend yet. All Java controller route patterns are now registered in Go, but generic payment withdrawal remains partial, most routing rail combinations are quote-only, and major service, persistence, provider, security, and scheduled-job behavior is still missing. Crypto/on-chain routes now exist, but on-chain withdrawal finality reconciliation, AML/fraud controls, and audit logging remain gaps. Before Java removal, implement or explicitly retire each listed capability, then verify route contracts and critical workflows against the Java behavior.
 
 ## Source basis
 

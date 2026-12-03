@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -75,6 +76,14 @@ type Server struct {
 	bankCallbackURL     string
 	paystackCard        *card.PaystackClient
 	stripeCard          *card.StripeClient
+	routingHomeCountry  string
+	routingSandbox      bool
+	routingAppName      string
+	routingExciseRate   string
+	routingVATRate      string
+	routeRateMu         sync.RWMutex
+	routeRateCache      map[string]cachedRouteRate
+	routeMarketRates    routeMarketRateProvider
 }
 
 type UserIdentityOptions struct {
@@ -185,11 +194,15 @@ func NewWithPaymentConfig(
 		tokenLifetime = 24 * time.Hour
 	}
 	return &Server{
-		backend:        backend,
-		jwtSecret:      []byte(jwtSecret),
-		tokenLifetime:  tokenLifetime,
-		mpesa:          provider,
-		bankCollection: bankCollection,
+		backend:            backend,
+		jwtSecret:          []byte(jwtSecret),
+		tokenLifetime:      tokenLifetime,
+		mpesa:              provider,
+		bankCollection:     bankCollection,
+		routingHomeCountry: "KE",
+		routingAppName:     "nylepay",
+		routingExciseRate:  "15",
+		routingVATRate:     "0",
 	}
 }
 
@@ -359,6 +372,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/crypto/withdraw/{transactionId}/status", s.onChainWithdrawalStatus)
 	mux.HandleFunc("GET /api/exchange/rate", s.exchangeRate)
 	mux.HandleFunc("POST /api/exchange/swap", s.exchangeSwap)
+	mux.HandleFunc("POST /api/routes/quote", s.routeQuote)
+	mux.HandleFunc("POST /api/routes/execute", s.routeExecute)
+	mux.HandleFunc("GET /api/routes/capabilities", s.routeCapabilities)
+	mux.HandleFunc("GET /api/routes/{routeId}", s.routeStatus)
+	mux.HandleFunc("GET /api/sandbox/health", s.sandboxHealth)
 	mux.HandleFunc("GET /api/admin/metrics", s.adminOnly(s.adminMetrics))
 	mux.HandleFunc("GET /api/admin/transactions", s.adminOnly(s.adminTransactions))
 	mux.HandleFunc("PUT /api/admin/transactions/{id}/status", s.adminOnly(s.adminUpdateTransactionStatus))
@@ -419,6 +437,9 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			r.URL.Path == "/api/card/webhook/stripe" ||
 			r.URL.Path == "/api/crypto/webhook/deposit" ||
 			r.URL.Path == "/api/exchange/rate" ||
+			r.URL.Path == "/api/routes/quote" ||
+			r.URL.Path == "/api/routes/capabilities" ||
+			r.URL.Path == "/api/sandbox/health" ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/merchant/") ||
 			strings.HasPrefix(r.URL.Path, "/api/merchant/pay/") ||
 			strings.HasPrefix(r.URL.Path, "/checkout/") {

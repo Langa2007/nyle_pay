@@ -92,6 +92,11 @@ func main() {
 		cfg.Providers.Flutterwave.CallbackURL,
 	)
 	api.ConfigureCryptoOperations(cfg.Providers.Crypto, cfg.CEX)
+	api.ConfigureRouting(
+		cfg.RoutingHomeCountry, cfg.RoutingSandbox, cfg.AppName,
+		cfg.Fees.ExciseRate, cfg.Fees.VATRate,
+	)
+	api.ConfigureMarketRates(cfg.Providers.ExchangeRate)
 	handler := api.Handler()
 	addr := cfg.Address + ":" + cfg.Port
 	log.Printf("nylepay (go) listening on %s", addr)
