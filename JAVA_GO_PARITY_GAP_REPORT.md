@@ -9,8 +9,8 @@
 At the time of this comparison:
 
 - Java registers **110 method-level controller routes** across 20 controllers.
-- Go registers **99 `/api/...` routes** (plus `GET /healthz` and hosted checkout routes).
-- Matching by HTTP method and route pattern, **7 Java routes remain absent from Go**.
+- Go registers **101 `/api/...` routes** (plus `GET /healthz` and hosted checkout routes).
+- Matching by HTTP method and route pattern, **5 Java routes remain absent from Go**.
 - One matching route, `POST /api/payments/withdraw`, is **partial**: Go handles M-Pesa withdrawals, not the Java controller's multi-method withdrawal contract.
 - Route matching alone does not establish request/response or business-rule parity for other matching routes.
 
@@ -181,16 +181,18 @@ These routes use authenticated user ownership, HMAC-verified and idempotent depo
 
 Linking and aggregated balances use authenticated ownership, Binance/Bybit signed requests, and AES-GCM encrypted per-user API credentials. Linked-account sell-to-fiat and on-chain withdrawal provider operations require `CEX_LIVE_MODE=true`; no real exchange requests were made during implementation. CEX-to-M-Pesa remains disabled because Java's flow does not complete the M-Pesa payout.
 
+### Exchange — ROUTES IMPLEMENTED (2/2)
+
+| Method | Java route | Go status |
+|---|---|---|
+| GET | `/api/exchange/rate` | Done; public live quote |
+| POST | `/api/exchange/swap` | Done; authenticated, uses the authenticated user's account |
+
+Exchange swaps reuse the crypto swap reservation, Binance execution, and settlement flow. Live trades remain disabled unless `CRYPTO_LIVE_MODE=true`; the route tests use a simulated provider and submit no live orders.
+
 ## Remaining missing API routes
 
 `{...}` denotes a path parameter. Entries below are Java controller routes without a corresponding Go route.
-
-### Exchange — 2
-
-| Method | Java route |
-|---|---|
-| GET | `/api/exchange/rate` |
-| POST | `/api/exchange/swap` |
 
 ### Routing — 4
 
@@ -207,7 +209,7 @@ Linking and aggregated balances use authenticated ownership, Binance/Bybit signe
 |---|---|
 | GET | `/api/sandbox/health` |
 
-**Total remaining absent routes: 7.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
+**Total remaining absent routes: 5.** Java controller route bases and method mappings were combined to form the full paths above. Parameter-name differences such as `{userId}` versus `{id}` do not count as a route gap when the method and path pattern otherwise match.
 
 ## Partial route behavior
 

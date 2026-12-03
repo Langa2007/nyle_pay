@@ -357,6 +357,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/crypto/withdraw/initiate", s.initiateOnChainWithdrawal)
 	mux.HandleFunc("POST /api/crypto/withdraw/{transactionId}/confirm", s.confirmOnChainWithdrawal)
 	mux.HandleFunc("GET /api/crypto/withdraw/{transactionId}/status", s.onChainWithdrawalStatus)
+	mux.HandleFunc("GET /api/exchange/rate", s.exchangeRate)
+	mux.HandleFunc("POST /api/exchange/swap", s.exchangeSwap)
 	mux.HandleFunc("GET /api/admin/metrics", s.adminOnly(s.adminMetrics))
 	mux.HandleFunc("GET /api/admin/transactions", s.adminOnly(s.adminTransactions))
 	mux.HandleFunc("PUT /api/admin/transactions/{id}/status", s.adminOnly(s.adminUpdateTransactionStatus))
@@ -416,6 +418,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			r.URL.Path == "/api/card/webhook/paystack" ||
 			r.URL.Path == "/api/card/webhook/stripe" ||
 			r.URL.Path == "/api/crypto/webhook/deposit" ||
+			r.URL.Path == "/api/exchange/rate" ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/merchant/") ||
 			strings.HasPrefix(r.URL.Path, "/api/merchant/pay/") ||
 			strings.HasPrefix(r.URL.Path, "/checkout/") {

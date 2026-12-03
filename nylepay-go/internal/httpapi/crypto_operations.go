@@ -103,6 +103,66 @@ func (s *Server) cryptoSwap(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Valid source and destination assets and a positive amount are required")
 		return
 	}
+	s.executeCryptoSwap(w, r, user.ID, fromAsset, toAsset, amount, "Swap successful", false)
+}
+
+func (s *Server) exchangeRate(w http.ResponseWriter, r *http.Request) {
+	from := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("from")))
+	to := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("to")))
+	if !validSwapAsset(from) || !validSwapAsset(to) || from == to {
+		writeError(w, http.StatusBadRequest, "Valid, different source and destination assets are required")
+		return
+	}
+	if s.cryptoTrading == nil {
+		writeError(w, http.StatusServiceUnavailable, "Crypto exchange operations are not configured")
+		return
+	}
+	rate, err := s.cryptoTrading.ExchangeRate(r.Context(), from, to)
+	if err != nil {
+		log.Printf("exchange rate lookup failed for %s/%s: %v", from, to, err)
+		writeError(w, http.StatusBadGateway, "Unable to retrieve exchange rate")
+		return
+	}
+	writeJSON(w, http.StatusOK, dto.Ok("Current exchange rate retrieved successfully", map[string]any{
+		"from": from, "to": to, "rate": rate,
+	}))
+}
+
+func (s *Server) exchangeSwap(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		From   string          `json:"from"`
+		To     string          `json:"to"`
+		Amount decimal.Decimal `json:"amount"`
+	}
+	if !decodeBody(w, r, &request) {
+		return
+	}
+	user, ok := s.authenticatedUser(w, r)
+	if !ok {
+		return
+	}
+	fromAsset := strings.ToUpper(strings.TrimSpace(request.From))
+	toAsset := strings.ToUpper(strings.TrimSpace(request.To))
+	if !request.Amount.IsPositive() || !validSwapAsset(fromAsset) ||
+		!validSwapAsset(toAsset) || fromAsset == toAsset {
+		writeError(w, http.StatusBadRequest, "Valid source and destination assets and a positive amount are required")
+		return
+	}
+	s.executeCryptoSwap(
+		w, r, user.ID, fromAsset, toAsset, request.Amount,
+		"Crypto Swap executed successfully", true,
+	)
+}
+
+func (s *Server) executeCryptoSwap(
+	w http.ResponseWriter,
+	r *http.Request,
+	userID int64,
+	fromAsset, toAsset string,
+	amount decimal.Decimal,
+	successMessage string,
+	includeTransactionCode bool,
+) {
 	if s.cryptoTrading == nil {
 		writeError(w, http.StatusServiceUnavailable, "Crypto exchange operations are not configured")
 		return
@@ -118,17 +178,17 @@ func (s *Server) cryptoSwap(w http.ResponseWriter, r *http.Request) {
 	}
 	rate, err := s.cryptoTrading.ExchangeRate(r.Context(), fromAsset, toAsset)
 	if err != nil {
-		log.Printf("crypto exchange rate lookup failed for user %d: %v", user.ID, err)
+		log.Printf("crypto exchange rate lookup failed for user %d: %v", userID, err)
 		writeError(w, http.StatusBadGateway, "Unable to retrieve a current exchange rate")
 		return
 	}
-	clientOrderID, err := cryptoClientOrderID(user.ID)
+	clientOrderID, err := cryptoClientOrderID(userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Unable to create crypto swap")
 		return
 	}
 	reservation, err := backend.ReserveCryptoSwap(r.Context(), store.CryptoSwapReservation{
-		UserID: user.ID, FromAsset: fromAsset, ToAsset: toAsset, Amount: amount, ClientOrderID: clientOrderID,
+		UserID: userID, FromAsset: fromAsset, ToAsset: toAsset, Amount: amount, ClientOrderID: clientOrderID,
 	})
 	if err != nil {
 		writeFinancialError(w, err)
@@ -147,7 +207,7 @@ func (s *Server) cryptoSwap(w http.ResponseWriter, r *http.Request) {
 	order, err := s.cryptoTrading.PlaceMarketOrder(r.Context(), symbol, side, quantity.String(), clientOrderID)
 	if err != nil {
 		if errors.Is(err, cex.ErrOrderRejected) {
-			if refundErr := backend.FailCryptoSwap(r.Context(), user.ID, clientOrderID, "Binance rejected the market order"); refundErr != nil {
+			if refundErr := backend.FailCryptoSwap(r.Context(), userID, clientOrderID, "Binance rejected the market order"); refundErr != nil {
 				log.Printf("crypto swap refund failed for transaction %d: %v", reservation.ID, refundErr)
 				writeError(w, http.StatusInternalServerError, "Swap failed; balance reconciliation is required")
 				return
@@ -155,13 +215,13 @@ func (s *Server) cryptoSwap(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadGateway, "Binance did not fill the market order")
 			return
 		}
-		if markErr := backend.MarkCryptoSwapProcessing(r.Context(), user.ID, clientOrderID); markErr != nil {
+		if markErr := backend.MarkCryptoSwapProcessing(r.Context(), userID, clientOrderID); markErr != nil {
 			log.Printf("crypto swap state update failed for transaction %d: %v", reservation.ID, markErr)
 		}
 		writeError(w, http.StatusBadGateway, "Swap submission could not be confirmed; check transaction history before retrying")
 		return
 	}
-	if err := backend.MarkCryptoSwapProcessing(r.Context(), user.ID, clientOrderID); err != nil {
+	if err := backend.MarkCryptoSwapProcessing(r.Context(), userID, clientOrderID); err != nil {
 		log.Printf("crypto swap state update failed for transaction %d: %v", reservation.ID, err)
 		writeError(w, http.StatusServiceUnavailable, "Swap was accepted but ledger settlement is pending reconciliation")
 		return
@@ -175,7 +235,7 @@ func (s *Server) cryptoSwap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	transaction, output, err := backend.CompleteCryptoSwap(
-		r.Context(), user.ID, clientOrderID, toAsset, spent, received,
+		r.Context(), userID, clientOrderID, toAsset, spent, received,
 	)
 	if err != nil {
 		log.Printf("crypto swap settlement failed for transaction %d: %v", reservation.ID, err)
@@ -186,7 +246,10 @@ func (s *Server) cryptoSwap(w http.ResponseWriter, r *http.Request) {
 	if stringValue(order["status"]) == "SIMULATED_SUCCESS" {
 		status = "SIMULATED"
 	}
-	writeJSON(w, http.StatusOK, dto.Ok("Swap successful", map[string]any{
+	if includeTransactionCode {
+		successMessage += ". Transaction Code: " + transaction.TransactionCode
+	}
+	writeJSON(w, http.StatusOK, dto.Ok(successMessage, map[string]any{
 		"status": status, "transactionId": transaction.ID, "transactionCode": transaction.TransactionCode,
 		"from": fromAsset, "to": toAsset, "input": amount, "output": output, "rate": settlementRate,
 		"binanceOrderId": order["orderId"], "clientOrderId": clientOrderID,

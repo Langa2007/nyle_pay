@@ -426,6 +426,64 @@ func TestCryptoSwapUsesReservationBeforeExecutionAndSettlement(t *testing.T) {
 	}
 }
 
+func TestExchangeRateRouteUsesPublicQuoteWithoutAuthentication(t *testing.T) {
+	server := newCryptoTestServer(cryptoTestBackend())
+	trading := &cryptoOperationsTestTrading{rate: decimal.RequireFromString("3000.25")}
+	server.cryptoTrading = trading
+	request := httptest.NewRequest(http.MethodGet, "/api/exchange/rate?from=eth&to=usdt", nil)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `"from":"ETH"`) ||
+		!strings.Contains(response.Body.String(), `"to":"USDT"`) ||
+		!strings.Contains(response.Body.String(), `"rate":"3000.25"`) {
+		t.Fatalf("exchange-rate response = %d %s", response.Code, response.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/api/exchange/rate?from=ETH&to=ETH", nil)
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("same-asset quote status = %d, want bad request", response.Code)
+	}
+}
+
+func TestExchangeSwapUsesAuthenticatedUserAndJavaRequestShape(t *testing.T) {
+	backend := cryptoTestBackend()
+	server, token := cryptoAuthenticatedServer(backend)
+	trading := &cryptoOperationsTestTrading{
+		rate:  decimal.NewFromInt(3000),
+		order: map[string]any{"status": "SIMULATED_SUCCESS", "orderId": "NYL_TEST"},
+	}
+	server.cryptoTrading = trading
+	request := httptest.NewRequest(http.MethodPost, "/api/exchange/swap",
+		strings.NewReader(`{"from":"USDT","to":"ETH","amount":"10"}`))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK || backend.swapReservation.UserID != 42 ||
+		backend.swapReservation.FromAsset != "USDT" || backend.swapReservation.ToAsset != "ETH" ||
+		!backend.swapReservation.Amount.Equal(decimal.NewFromInt(10)) ||
+		backend.swapCompleteCalls != 1 || trading.orderCalls != 1 {
+		t.Fatalf("exchange swap response = %d %s; reservation=%#v complete=%d order=%d",
+			response.Code, response.Body.String(), backend.swapReservation,
+			backend.swapCompleteCalls, trading.orderCalls)
+	}
+	if !strings.Contains(response.Body.String(), "Crypto Swap executed successfully") ||
+		!strings.Contains(response.Body.String(), "Transaction Code: CSW-1") ||
+		!strings.Contains(response.Body.String(), `"status":"SIMULATED"`) {
+		t.Fatalf("unexpected exchange swap response: %s", response.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/api/exchange/swap",
+		strings.NewReader(`{"from":"USDT","to":"ETH","amount":"10"}`))
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated exchange swap status = %d, want unauthorized", response.Code)
+	}
+}
+
 func TestCryptoWithdrawalRequiresVerifiedKYCAndUsesLiveProviderOnlyAfterReservation(t *testing.T) {
 	backend := cryptoTestBackend()
 	server, token := cryptoAuthenticatedServer(backend)
